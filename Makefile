@@ -192,7 +192,7 @@ uninstall:
 # Verification syntaxique de tous les scripts du depot.
 check:
 	@erreurs=0; \
-	for f in install.sh blocker-uninstall.sh bin/* lib/*.sh tests/*.sh \
+	for f in install.sh blocker-uninstall.sh retrait-immediat.sh bin/* lib/*.sh tests/*.sh \
 	         etc/NetworkManager/dispatcher.d/90-blocker-adulte \
 	         initramfs-hook/* debian/postinst debian/prerm debian/postrm; do \
 		[ -f "$$f" ] || continue; \
