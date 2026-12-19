@@ -46,14 +46,20 @@ jobs:
             /tmp/safezone-ci/blocker-lockdown-user \
             /tmp/safezone-ci/blocker-os-upgrade \
             /tmp/safezone-ci/blocker-uninstall \
+            /tmp/safezone-ci/vm-preflight-test.sh \
             /tmp/safezone-ci/90-blocker-adulte
 
-      - name: Validate individual OpenSnitch JSON rule files
+      - name: Validate individual OpenSnitch JSON rule files & regexes
         run: |
-          for f in /tmp/safezone-ci/sz-deny-*.json; do
-            python3 -m json.tool "$f" >/dev/null
-            echo "OK JSON: $f"
-          done
+          python3 - <<'PY'
+          import glob, json, re
+          files = sorted(glob.glob('/tmp/safezone-ci/sz-deny-*.json'))
+          assert len(files) >= 4, f"Expected >=4 OpenSnitch rule files, got {len(files)}"
+          for f in files:
+              obj = json.load(open(f))
+              re.compile(obj['operator']['data'], re.I)
+              print(f"OK JSON + regex: {f}")
+          PY
 
       - name: Real nftables syntax check (nft -c -f)
         run: |

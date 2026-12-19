@@ -626,6 +626,18 @@ export function getOpenSnitchRuleFiles(): { filename: string; content: string }[
         2
       ),
     },
+    {
+      filename: 'sz-deny-unmanaged-browsers.json',
+      content: JSON.stringify(
+        mkRule(
+          'sz-deny-unmanaged-browsers',
+          '(^|/)(opera|vivaldi(-bin|-stable)?|librewolf(-bin)?|waterfox(-bin)?|zen(-bin|-browser)?|floorp(-bin)?|falkon|midori)$',
+          'Block unmanaged browsers outside managed enterprise DoH/VPN policies (auto-deployed in Maximum profile)'
+        ),
+        null,
+        2
+      ),
+    },
   ];
 }
 
@@ -768,7 +780,7 @@ export function buildManualUninstallProcedure(config: BlockerConfig, lang: Lang)
     '      /etc/brave/policies/managed/blocker-adulte.json \\',
     '      /etc/opt/edge/policies/managed/blocker-adulte.json \\',
     '      /etc/NetworkManager/dispatcher.d/90-blocker-adulte',
-    '  sudo rm -f /etc/opensnitchd/rules/sz-deny-tor-stack.json /etc/opensnitchd/rules/sz-deny-vpn-binaries.json /etc/opensnitchd/rules/sz-deny-proxies.json',
+    '  sudo rm -f /etc/opensnitchd/rules/sz-deny-tor-stack.json /etc/opensnitchd/rules/sz-deny-vpn-binaries.json /etc/opensnitchd/rules/sz-deny-proxies.json /etc/opensnitchd/rules/sz-deny-unmanaged-browsers.json',
     `  sudo rm -rf ${libDir} ${shareDir} /etc/blocker-adulte`,
     `  sudo rm -f ${sbinDir}/blocker-audit ${sbinDir}/blocker-edit ${sbinDir}/blocker-uninstall ${sbinDir}/blocker-os-upgrade ${sbinDir}/blocker-lockdown-user`,
     '  sudo rm -f /etc/systemd/system/blocker-*.service /etc/systemd/system/blocker-*.timer /etc/systemd/system/blocker-*.path',
@@ -866,7 +878,7 @@ export function getPolicyTemplates(config: BlockerConfig) {
     },
     {
       id: 'opensnitch',
-      title: 'OpenSnitch per-process rules (3 files)',
+      title: 'OpenSnitch per-process rules (4 files)',
       path: '/etc/opensnitchd/rules/sz-deny-*.json',
       category: 'Process firewall',
       content: buildOpenSnitchRules(),

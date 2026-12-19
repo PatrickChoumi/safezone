@@ -1043,7 +1043,7 @@ case "\${phase}" in
                /etc/nftables/blocker-adulte-tunnels.nft /etc/nftables/blocker-adulte-boot.nft \
                /etc/systemd/resolved.conf.d/blocker-adulte.conf \
                /etc/NetworkManager/dispatcher.d/90-blocker-adulte
-        rm -f /etc/opensnitchd/rules/sz-deny-tor-stack.json /etc/opensnitchd/rules/sz-deny-vpn-binaries.json /etc/opensnitchd/rules/sz-deny-proxies.json
+        rm -f /etc/opensnitchd/rules/sz-deny-tor-stack.json /etc/opensnitchd/rules/sz-deny-vpn-binaries.json /etc/opensnitchd/rules/sz-deny-proxies.json /etc/opensnitchd/rules/sz-deny-unmanaged-browsers.json
         rm -f /etc/systemd/system/blocker-*.service /etc/systemd/system/blocker-*.timer /etc/systemd/system/blocker-*.path
         rm -f /etc/systemd/system/*.target.wants/blocker-*
         systemctl daemon-reload || true
@@ -1158,6 +1158,123 @@ ${config.mkinitcpioHook ? 'command -v mkinitcpio >/dev/null 2>&1 && mkinitcpio -
   return '# No initramfs generator on Alpine';
 }
 
+export function buildVmPreflightScript(isAtomic = false): string {
+  const { sbinDir } = getPaths(isAtomic);
+  return `#!/usr/bin/env bash
+# vm-preflight-test.sh — Standalone VM verification script (pre-install & post-install)
+# Usage:
+#   sudo bash vm-preflight-test.sh --pre    # before installing (OS, systemd, tools, conflicts)
+#   sudo bash vm-preflight-test.sh --post   # after installing (real nft, dnsmasq, units, audit)
+set -uo pipefail
+
+MODE="\${1:---post}"
+PASS=0; FAIL=0; WARN=0
+ok()   { PASS=$((PASS+1)); printf '  [PASS] %s\\n' "$1"; }
+fail() { FAIL=$((FAIL+1)); printf '  [FAIL] %s\\n' "$1"; }
+warn() { WARN=$((WARN+1)); printf '  [WARN] %s\\n' "$1"; }
+
+echo "=== SafeZone VM Preflight Check (mode: \${MODE}) ==="
+
+# OS & init system check
+if [[ -r /etc/os-release ]]; then
+    # shellcheck disable=SC1091
+    . /etc/os-release
+    ok "OS detected: \${PRETTY_NAME:-\${ID:-unknown}}"
+else
+    warn "/etc/os-release missing"
+fi
+
+if command -v systemctl >/dev/null 2>&1; then
+    ok "systemd present ($(command -v systemctl))"
+else
+    fail "systemctl missing — SafeZone requires systemd (OpenRC/SysV not supported yet)"
+fi
+
+if command -v getenforce >/dev/null 2>&1; then
+    ok "SELinux mode: $(getenforce 2>/dev/null || echo unknown)"
+fi
+
+if [[ "\${MODE}" == "--pre" ]]; then
+    for tool in nft dnsmasq dig curl chattr sha256sum; do
+        if command -v "\${tool}" >/dev/null 2>&1; then
+            ok "Tool present: \${tool}"
+        else
+            warn "Tool not installed yet: \${tool} (installer will install or layer it)"
+        fi
+    done
+    if command -v ss >/dev/null 2>&1 && ss -lntu 2>/dev/null | grep -q '127\\.0\\.0\\.1:53 '; then
+        warn "Port 127.0.0.1:53 is already in use — stop conflicting resolver before install"
+    else
+        ok "Port 127.0.0.1:53 appears free"
+    fi
+    if command -v rpm-ostree >/dev/null 2>&1; then
+        ok "Atomic rpm-ostree host detected (remember: reboot once after layering packages)"
+    fi
+    echo
+    echo "Pre-install summary: \${PASS} pass, \${WARN} warn, \${FAIL} fail"
+    [[ "\${FAIL}" -eq 0 ]]
+    exit $?
+fi
+
+# --post verification (real kernel/tool checks)
+if command -v nft >/dev/null 2>&1; then
+    for f in /etc/nftables/blocker-adulte.nft /etc/nftables/blocker-adulte-boot.nft /etc/nftables/blocker-adulte-tunnels.nft; do
+        if [[ -f "\${f}" ]]; then
+            if nft -c -f "\${f}" >/dev/null 2>&1; then ok "nft -c -f valid: \${f}"; else fail "nft -c -f FAILED: \${f}"; fi
+        fi
+    done
+else
+    fail "nft command missing"
+fi
+
+if command -v dnsmasq >/dev/null 2>&1 && [[ -f /etc/dnsmasq.d/blocker-adulte.conf ]]; then
+    if dnsmasq --test --conf-file=/etc/dnsmasq.d/blocker-adulte.conf >/dev/null 2>&1; then
+        ok "dnsmasq --test valid"
+    else
+        fail "dnsmasq --test FAILED"
+    fi
+else
+    fail "dnsmasq or /etc/dnsmasq.d/blocker-adulte.conf missing"
+fi
+
+if command -v systemd-analyze >/dev/null 2>&1; then
+    for u in blocker-resolver.service blocker-guard.service blocker-selfheal.timer blocker-list-update.timer blocker-policies.path; do
+        if [[ -f "/etc/systemd/system/\${u}" ]]; then
+            if systemd-analyze verify "/etc/systemd/system/\${u}" >/dev/null 2>&1; then
+                ok "systemd-analyze verify: \${u}"
+            else
+                warn "systemd-analyze warnings on \${u} (inspect manually)"
+            fi
+        fi
+    done
+fi
+
+if command -v systemctl >/dev/null 2>&1; then
+    substate="$(systemctl show -p SubState --value blocker-guard.service 2>/dev/null || echo unknown)"
+    if [[ "\${substate}" == "running" ]]; then
+        ok "blocker-guard.service SubState=running (Type=notify READY=1 accepted)"
+    else
+        fail "blocker-guard.service SubState=\${substate} (expected running)"
+    fi
+fi
+
+if [[ -x "${sbinDir}/blocker-audit" ]]; then
+    echo "--- Running ${sbinDir}/blocker-audit ---"
+    if "${sbinDir}/blocker-audit"; then
+        ok "blocker-audit exited 0"
+    else
+        fail "blocker-audit reported failures"
+    fi
+else
+    fail "${sbinDir}/blocker-audit missing or not executable"
+fi
+
+echo
+echo "Post-install VM summary: \${PASS} pass, \${WARN} warn, \${FAIL} fail"
+[[ "\${FAIL}" -eq 0 ]]
+`;
+}
+
 export function buildSelfContainedInstaller(
   config: BlockerConfig,
   personalDomains: string[]
@@ -1221,6 +1338,10 @@ fi`
 set -euo pipefail
 
 [[ "$(id -u)" -eq 0 ]] || { echo "Must be run as root (sudo)." >&2; exit 1; }
+${config.osFamily === 'alpine' ? `if ! command -v systemctl >/dev/null 2>&1; then
+    echo "ERROR: Alpine/OpenRC without systemd detected. SafeZone currently requires systemd; aborting cleanly with zero changes." >&2
+    exit 1
+fi` : ''}
 
 # Prevent concurrent installer runs
 TX_LOCK="/run/blocker-adulte-install.lock"
@@ -1290,7 +1411,7 @@ sz_rollback() {
            /etc/initcpio/install/blocker-adulte /etc/initcpio/hooks/blocker-adulte \
            ${sbinDir}/blocker-audit ${sbinDir}/blocker-edit ${sbinDir}/blocker-uninstall \
            ${sbinDir}/blocker-lockdown-user ${sbinDir}/blocker-os-upgrade >/dev/null 2>&1 || true
-    rm -f /etc/opensnitchd/rules/sz-deny-tor-stack.json /etc/opensnitchd/rules/sz-deny-vpn-binaries.json /etc/opensnitchd/rules/sz-deny-proxies.json >/dev/null 2>&1 || true
+    rm -f /etc/opensnitchd/rules/sz-deny-tor-stack.json /etc/opensnitchd/rules/sz-deny-vpn-binaries.json /etc/opensnitchd/rules/sz-deny-proxies.json /etc/opensnitchd/rules/sz-deny-unmanaged-browsers.json >/dev/null 2>&1 || true
     rm -f /etc/systemd/system/blocker-*.service /etc/systemd/system/blocker-*.timer /etc/systemd/system/blocker-*.path >/dev/null 2>&1 || true
     rm -f /etc/systemd/system/*.target.wants/blocker-* >/dev/null 2>&1 || true
 
@@ -1457,7 +1578,8 @@ __SZ_EOF__`
   .join('\n')}
 if [[ -d /etc/opensnitchd/rules ]]; then
     echo "  Detected OpenSnitch — deploying per-process anti-bypass rules to /etc/opensnitchd/rules/..."
-    install -m 0644 ${shareDir}/extras/sz-deny-*.json /etc/opensnitchd/rules/
+    install -m 0644 ${shareDir}/extras/sz-deny-tor-stack.json ${shareDir}/extras/sz-deny-vpn-binaries.json ${shareDir}/extras/sz-deny-proxies.json /etc/opensnitchd/rules/
+    ${config.profile === 'maximum' ? `install -m 0644 ${shareDir}/extras/sz-deny-unmanaged-browsers.json /etc/opensnitchd/rules/` : `# Optional unmanaged-browser block saved at ${shareDir}/extras/sz-deny-unmanaged-browsers.json`}
 fi
 cat <<'__SZ_EOF__' > ${shareDir}/extras/squid-ssl-bump.conf
 ${squidConf}
@@ -1465,6 +1587,10 @@ __SZ_EOF__
 cat <<'__SZ_EOF__' > ${shareDir}/extras/e2guardian-bannedurllist
 ${e2Urls}
 __SZ_EOF__
+cat <<'__SZ_EOF__' > ${shareDir}/extras/vm-preflight-test.sh
+${buildVmPreflightScript(isAtomic)}
+__SZ_EOF__
+chmod 0755 ${shareDir}/extras/vm-preflight-test.sh
 
 cat <<'__SZ_EOF__' > /etc/audit/rules.d/blocker-adulte.rules
 ${auditRules}
@@ -1648,6 +1774,6 @@ echo "  sudo ${sbinDir}/blocker-edit add-domain <domain>           # instant blo
 echo "  sudo ${sbinDir}/blocker-lockdown-user <admin> <daily>      # remove sudo/wheel from daily account safely"
 ${isAtomic ? `echo "  sudo /usr/local/sbin/blocker-os-upgrade                    # safe rpm-ostree upgrade wrapper"` : ''}
 echo "  sudo ${sbinDir}/blocker-uninstall                          # hardened 4-phase removal"
-echo "  Extras saved in: ${shareDir}/extras/ (OpenSnitch JSON, Squid SSL Bump, e2guardian URL list)"
+echo "  Extras saved in: ${shareDir}/extras/ (OpenSnitch JSON, Squid SSL Bump, e2guardian URL list, vm-preflight-test.sh)"
 `;
 }

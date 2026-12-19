@@ -409,7 +409,7 @@ section('2. DoH unfiltered & Tor authority coverage');
     assert(nftTun.includes(ip), `nftTunnels blocks Tor authority ${ip}`);
   }
   const osnFiles = gn.getOpenSnitchRuleFiles();
-  assert(Array.isArray(osnFiles) && osnFiles.length === 3, 'OpenSnitch exports 3 individual rule files');
+  assert(Array.isArray(osnFiles) && osnFiles.length === 4, 'OpenSnitch exports 4 individual rule files');
   let combinedRegex = '';
   for (const rf of osnFiles) {
     assert(/^sz-deny-[a-z0-9-]+\.json$/.test(rf.filename), `OpenSnitch filename valid: ${rf.filename}`);
@@ -1657,6 +1657,64 @@ if [[ "$url" == *dm.txt ]]; then cp "${feedFile}" "$out"; else cp "${hostsFeed}"
     const inst10 = bg.buildSelfContainedInstaller({ ...rp.DEFAULT_CONFIG, guardInterval: 10 }, PERSONAL);
     assert(inst10.includes('WatchdogSec=60'), 'blocker-guard.service floors WatchdogSec at 60 (10 -> 60)');
   }
+
+  // 4v. Alpine/OpenRC fail-fast, unmanaged-browser OpenSnitch rule & vm-preflight-test.sh
+  {
+    // Alpine fail-fast when systemctl is missing (zero mutations, apk-get not called)
+    const sboxAlp = path.join(tmp, 'alp-no-systemd');
+    const emptyBin = path.join(sboxAlp, 'bin');
+    fs.mkdirSync(emptyBin, { recursive: true });
+    writeExec(path.join(emptyBin, 'apk'), `#!/usr/bin/env bash\ntouch "${sboxAlp}/apk_ran"\n`);
+    writeExec(path.join(emptyBin, 'id'), '#!/usr/bin/env bash\necho 0\n');
+    const alpScript = bg
+      .buildSelfContainedInstaller({ ...rp.DEFAULT_CONFIG, osFamily: 'alpine' }, PERSONAL)
+      .replace('[[ "$(id -u)" -eq 0 ]] || { echo "Must be run as root (sudo)." >&2; exit 1; }', '# bypass root');
+    const alpFile = writeExec(path.join(sboxAlp, 'install-alpine.sh'), alpScript);
+    const rAlp = spawnSync('bash', [alpFile], { env: { PATH: `${emptyBin}:/usr/bin:/bin` }, encoding: 'utf8' });
+    assert(rAlp.status === 1 && rAlp.stderr.includes('OpenRC without systemd'), 'alpine installer fails fast when systemctl is missing');
+    assert(!fs.existsSync(path.join(sboxAlp, 'apk_ran')), 'alpine fail-fast aborts BEFORE running apk add');
+
+    // Unmanaged-browser OpenSnitch rule: auto-deployed in maximum, opt-in in strict
+    const strictInst = bg.buildSelfContainedInstaller(rp.applyStrictnessProfile(rp.DEFAULT_CONFIG, 'strict'), PERSONAL);
+    const maxInst = bg.buildSelfContainedInstaller(rp.applyStrictnessProfile(rp.DEFAULT_CONFIG, 'maximum'), PERSONAL);
+    assert(!strictInst.includes('install -m 0644 /usr/share/blocker-adulte/extras/sz-deny-unmanaged-browsers.json'), 'strict profile keeps unmanaged-browser OpenSnitch rule opt-in');
+    assert(maxInst.includes('install -m 0644 /usr/share/blocker-adulte/extras/sz-deny-unmanaged-browsers.json'), 'maximum profile auto-deploys unmanaged-browser OpenSnitch rule');
+    const unmgRule = gn.getOpenSnitchRuleFiles().find((f) => f.filename === 'sz-deny-unmanaged-browsers.json');
+    assert(Boolean(unmgRule), 'sz-deny-unmanaged-browsers.json exists in getOpenSnitchRuleFiles()');
+    const unmgRx = new RegExp(JSON.parse(unmgRule.content).operator.data, 'i');
+    for (const bad of ['/usr/bin/opera', '/usr/bin/vivaldi-stable', '/usr/bin/librewolf', '/usr/bin/waterfox', '/usr/bin/zen-browser', '/usr/bin/floorp']) {
+      assert(unmgRx.test(bad), `unmanaged-browser regex blocks ${bad}`);
+    }
+    for (const good of ['/usr/bin/firefox', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/brave', '/usr/bin/microsoft-edge']) {
+      assert(!unmgRx.test(good), `unmanaged-browser regex allows managed browser ${good}`);
+    }
+
+    // vm-preflight-test.sh syntax + --pre + --post (healthy & degraded)
+    const sboxVm = path.join(tmp, 'vm-pre-sbox');
+    const vmBin = path.join(sboxVm, 'bin');
+    fs.mkdirSync(vmBin, { recursive: true });
+    writeExec(path.join(vmBin, 'systemctl'), `#!/usr/bin/env bash\nif [[ "$1" == "show" ]]; then echo "\${MOCK_GUARD_STATE:-running}"; fi\nexit 0\n`);
+    writeExec(path.join(vmBin, 'nft'), '#!/usr/bin/env bash\nexit 0\n');
+    writeExec(path.join(vmBin, 'dnsmasq'), '#!/usr/bin/env bash\nexit 0\n');
+    writeExec(path.join(vmBin, 'systemd-analyze'), '#!/usr/bin/env bash\nexit 0\n');
+    const mockAudit = writeExec(path.join(vmBin, 'blocker-audit'), '#!/usr/bin/env bash\necho "audit ok"\nexit 0\n');
+    const mockDnsConf = path.join(sboxVm, 'dnsmasq.conf');
+    fs.writeFileSync(mockDnsConf, '# test\n');
+    const vmFile = writeExec(
+      path.join(sboxVm, 'vm-preflight-test.sh'),
+      bg
+        .buildVmPreflightScript(false)
+        .replaceAll('/usr/sbin/blocker-audit', mockAudit)
+        .replaceAll('/etc/dnsmasq.d/blocker-adulte.conf', mockDnsConf)
+    );
+    assert(spawnSync('bash', ['-n', vmFile], { encoding: 'utf8' }).status === 0, 'vm-preflight-test.sh bash -n ok');
+    const rPre = spawnSync('bash', [vmFile, '--pre'], { env: { ...process.env, PATH: `${vmBin}:${process.env.PATH}` }, encoding: 'utf8' });
+    assert(rPre.status === 0 && rPre.stdout.includes('Pre-install summary'), 'vm-preflight-test.sh --pre exits 0 with systemd');
+    const rPost = spawnSync('bash', [vmFile, '--post'], { env: { ...process.env, PATH: `${vmBin}:${process.env.PATH}` }, encoding: 'utf8' });
+    assert(rPost.status === 0 && rPost.stdout.includes('SubState=running'), 'vm-preflight-test.sh --post exits 0 on healthy VM');
+    const rBadGuard = spawnSync('bash', [vmFile, '--post'], { env: { ...process.env, MOCK_GUARD_STATE: 'activating', PATH: `${vmBin}:${process.env.PATH}` }, encoding: 'utf8' });
+    assert(rBadGuard.status === 1 && rBadGuard.stdout.includes('SubState=activating'), 'vm-preflight-test.sh --post catches stuck blocker-guard Type=notify');
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1719,6 +1777,7 @@ if (exportDir) {
   writeExec(path.join(exportDir, 'blocker-lockdown-user'), bg.buildLockdownUserScript(false));
   writeExec(path.join(exportDir, 'blocker-os-upgrade'), bg.buildAtomicUpgradeWrapper());
   writeExec(path.join(exportDir, 'blocker-uninstall'), bg.buildHardenedUninstallScript(cfgStd));
+  writeExec(path.join(exportDir, 'vm-preflight-test.sh'), bg.buildVmPreflightScript(false));
   writeExec(path.join(exportDir, '90-blocker-adulte'), gn.buildNetworkManagerDispatcher());
   fs.writeFileSync(path.join(exportDir, 'blocker-adulte.nft'), gn.buildNftablesMain(cfgStd));
   fs.writeFileSync(path.join(exportDir, 'blocker-adulte-boot.nft'), gn.buildNftablesBoot(cfgStd));
@@ -1728,7 +1787,7 @@ if (exportDir) {
   for (const rf of osnFiles) {
     fs.writeFileSync(path.join(exportDir, rf.filename), rf.content);
   }
-  console.log(`  Exported ${17 + osnFiles.length} artifacts to ${exportDir}`);
+  console.log(`  Exported ${18 + osnFiles.length} artifacts to ${exportDir}`);
 }
 
 cleanupAndExit();
