@@ -2,13 +2,23 @@ import { useState } from 'react';
 import { AlertTriangle, CheckCircle2, Download, ShieldAlert, Terminal } from 'lucide-react';
 import type { BlockerConfig, Lang } from '../types';
 import {
+  buildAtomicUpgradeWrapper,
   buildAuditScript,
+  buildBlockerEditScript,
   buildHardenedUninstallScript,
   buildListUpdateScript,
+  buildLockdownUserScript,
   buildSafeSearchScript,
   buildSelfContainedInstaller,
 } from '../data/bundleGenerator';
-import { buildNftablesMain, buildNftablesTunnels } from '../data/generators';
+import {
+  buildE2GuardianBannedUrls,
+  buildNetworkManagerDispatcher,
+  buildNftablesMain,
+  buildNftablesTunnels,
+  buildOpenSnitchRules,
+  buildSquidSslBumpConf,
+} from '../data/generators';
 import { OS_PROFILES, downloadTextFile, m } from '../data/repoData';
 import { evaluateHardeningAudit } from '../lib/evaluator';
 import { CopyButton } from './CopyButton';
@@ -20,34 +30,47 @@ interface ExportAuditViewProps {
 }
 
 export function ExportAuditView({ lang, config, personalDomains }: ExportAuditViewProps) {
-  const [previewId, setPreviewId] = useState<
-    'installer' | 'audit' | 'updater' | 'safesearch' | 'uninstall' | 'nft' | 'tunnels'
-  >('installer');
+  const [previewId, setPreviewId] = useState<string>('installer');
 
   const profile = OS_PROFILES[config.osFamily];
+  const isAtomic = config.osFamily === 'atomic';
   const findings = evaluateHardeningAudit(config, personalDomains);
   const criticalCount = findings.filter((f) => f.severity === 'critical').length;
 
-  const artifacts = {
+  const artifacts: Record<string, { filename: string; label: string; content: string }> = {
     installer: {
       filename: 'install-safezone-hardened.sh',
-      label: m(lang, 'Installateur complet (8 composants)', 'Full installer (all 8 components)'),
+      label: m(lang, 'Installateur complet v3 (8 composants + initramfs)', 'Full v3 installer (8 components + initramfs)'),
       content: buildSelfContainedInstaller(config, personalDomains),
     },
     audit: {
       filename: 'blocker-audit',
-      label: m(lang, 'Suite d’audit active', 'Active bypass audit suite'),
-      content: buildAuditScript(),
+      label: m(lang, 'Suite d’audit active v3', 'Active bypass audit suite v3'),
+      content: buildAuditScript(isAtomic),
     },
+    lockdown: {
+      filename: 'blocker-lockdown-user',
+      label: m(lang, 'Assistant double compte (anti-sudo)', 'Two-account privilege split helper'),
+      content: buildLockdownUserScript(isAtomic),
+    },
+    ...(isAtomic
+      ? {
+          osupgrade: {
+            filename: 'blocker-os-upgrade',
+            label: m(lang, 'Wrapper sûr rpm-ostree upgrade (Silverblue)', 'Safe rpm-ostree upgrade wrapper (Silverblue)'),
+            content: buildAtomicUpgradeWrapper(),
+          },
+        }
+      : {}),
     updater: {
       filename: 'blocker-list-update',
       label: m(lang, 'Mise à jour atomique multi-sources', 'Atomic multi-source list updater'),
-      content: buildListUpdateScript(),
+      content: buildListUpdateScript(isAtomic),
     },
     safesearch: {
       filename: 'blocker-safesearch',
       label: m(lang, 'Résolveur SafeSearch VIP vérifiés', 'Verified SafeSearch VIP resolver'),
-      content: buildSafeSearchScript(),
+      content: buildSafeSearchScript(isAtomic),
     },
     uninstall: {
       filename: 'blocker-uninstall',
@@ -56,7 +79,7 @@ export function ExportAuditView({ lang, config, personalDomains }: ExportAuditVi
     },
     nft: {
       filename: 'blocker-adulte.nft',
-      label: 'nftables DNS/DoH/DoT (v4+v6)',
+      label: 'nftables DNS/DoH/DoT/QUIC (v4+v6)',
       content: buildNftablesMain(config),
     },
     tunnels: {
@@ -64,9 +87,34 @@ export function ExportAuditView({ lang, config, personalDomains }: ExportAuditVi
       label: 'nftables Tor/VPN (v4+v6)',
       content: buildNftablesTunnels(config),
     },
+    edit: {
+      filename: 'blocker-edit',
+      label: m(lang, 'Éditeur asymétrique (ajout instantané, retrait verrouillé)', 'Asymmetric editor (instant add, locked remove)'),
+      content: buildBlockerEditScript(isAtomic),
+    },
+    nmdispatcher: {
+      filename: '90-blocker-adulte',
+      label: m(lang, 'Dispatcher NetworkManager (verrou DNS DHCP/Wi-Fi)', 'NetworkManager dispatcher (DHCP/Wi-Fi DNS lock)'),
+      content: buildNetworkManagerDispatcher(),
+    },
+    opensnitch: {
+      filename: 'sz-deny-preview.json',
+      label: m(lang, 'Règles OpenSnitch (3 fichiers /etc/opensnitchd/rules/sz-deny-*.json)', 'OpenSnitch per-process rules (3 individual /etc/opensnitchd/rules/sz-deny-*.json files)'),
+      content: buildOpenSnitchRules(),
+    },
+    squid: {
+      filename: 'squid-ssl-bump.conf',
+      label: m(lang, 'Proxy HTTPS optionnel (Squid SSL Bump)', 'Optional HTTPS inspect proxy (Squid SSL Bump)'),
+      content: buildSquidSslBumpConf(),
+    },
+    e2guardian: {
+      filename: 'e2guardian-bannedurllist',
+      label: m(lang, 'Chemins URL NSFW (e2guardian)', 'NSFW URL paths (e2guardian)'),
+      content: buildE2GuardianBannedUrls(),
+    },
   };
 
-  const current = artifacts[previewId];
+  const current = artifacts[previewId] ?? artifacts.installer;
 
   return (
     <div className="space-y-6">
@@ -76,15 +124,15 @@ export function ExportAuditView({ lang, config, personalDomains }: ExportAuditVi
           <h2 className="text-base font-semibold text-slate-900">
             {m(
               lang,
-              'Bundle Linux autonome durci — prêt à déployer',
-              'Hardened standalone Linux bundle — ready to deploy'
+              'Bundle Linux autonome durci v3 — prêt à déployer',
+              'Hardened standalone Linux bundle v3 — ready to deploy'
             )}
           </h2>
           <p className="mt-1 text-xs text-slate-600">
             {m(
               lang,
-              `Script Bash intégralement en clair (zéro binaire, zéro base64 opaque) ciblant ${profile.name}. Déploie les 8 composants : dnsmasq (RR 64/65), nftables IPv4+IPv6 symétriques, Tor/VPN, policies Firefox/Chrome/Chromium/Brave/Edge, watchdogs croisés, self-heal 5 min, path unit, auditd, blocker-audit et blocker-uninstall.`,
-              `Plain-text auditable Bash script (zero binaries, zero opaque base64) targeting ${profile.name}. Deploys all 8 components: dnsmasq (RR 64/65), symmetric IPv4+IPv6 nftables, Tor/VPN, Firefox/Chrome/Chromium/Brave/Edge policies, cross-monitoring watchdogs, 5-min self-heal, path unit, auditd, blocker-audit, and blocker-uninstall.`
+              `Script Bash intégralement en clair (zéro binaire, zéro base64 opaque) ciblant ${profile.name}. Déploie les 8 composants : dnsmasq (RR 64/65), nftables IPv4+IPv6 symétriques (filtre QUIC/DoH/DoT/Tor/VPN), hooks initramfs, policies Firefox/Chrome/Chromium/Brave/Edge (incl. Flatpak), watchdogs croisés, self-heal 5 min, auditd, blocker-audit, blocker-lockdown-user, blocker-uninstall et extras OpenSnitch/Squid/e2guardian.`,
+              `Plain-text auditable Bash script (zero binaries, zero opaque base64) targeting ${profile.name}. Deploys all 8 components: dnsmasq (RR 64/65), symmetric IPv4+IPv6 nftables (QUIC/DoH/DoT/Tor/VPN), initramfs hooks, Firefox/Chrome/Chromium/Brave/Edge policies (incl. Flatpak), cross-monitoring watchdogs, 5-min self-heal, auditd, blocker-audit, blocker-lockdown-user, blocker-uninstall, and OpenSnitch/Squid/e2guardian extras.`
             )}
           </p>
           <div className="mt-2 font-mono text-xs text-slate-500">
@@ -135,6 +183,44 @@ export function ExportAuditView({ lang, config, personalDomains }: ExportAuditVi
               </div>
             </div>
           ))}
+        </div>
+      </section>
+
+      {/* Automated verification & CI coverage */}
+      <section className="rounded-lg border border-slate-200 bg-white p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-slate-900">
+            {m(lang, 'Suite de tests automatique & CI', 'Automated test suite & CI')}
+          </h3>
+          <code className="rounded bg-slate-100 px-2 py-0.5 font-mono text-xs text-slate-800">
+            npm run check
+          </code>
+        </div>
+        <div className="mt-3 grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
+          <div className="rounded-md border border-slate-100 bg-slate-50 p-3">
+            <div className="font-semibold text-slate-900">
+              {m(lang, 'Exécuté localement (tests/verify_all.mjs)', 'Executed locally (tests/verify_all.mjs)')}
+            </div>
+            <p className="mt-1 text-slate-600 leading-relaxed">
+              {m(
+                lang,
+                'Valide les 6 profils OS × 3 niveaux : bash -n, POSIX sh -n (hooks initramfs), JSON navigateurs/OpenSnitch, règles nftables/CIDR/sets/nat, unités systemd, règles auditd, et tests fonctionnels sandboxés (rollback atomic, mawk, SafeSearch, guard, selfheal, os-upgrade, lockdown-user, uninstall, audit).',
+                'Validates all 6 OS profiles × 3 tiers: bash -n, POSIX sh -n (initramfs hooks), browser/OpenSnitch JSON, nftables/CIDR/set/nat rules, systemd units, auditd watches, and sandboxed functional tests (atomic rollback, mawk, SafeSearch, guard, selfheal, os-upgrade, lockdown-user, uninstall, audit).'
+              )}
+            </p>
+          </div>
+          <div className="rounded-md border border-slate-100 bg-slate-50 p-3">
+            <div className="font-semibold text-slate-900">
+              {m(lang, 'Exécuté en CI GitHub Actions (.github/workflows/ci.yml)', 'Executed in GitHub Actions CI (.github/workflows/ci.yml)')}
+            </div>
+            <p className="mt-1 text-slate-600 leading-relaxed">
+              {m(
+                lang,
+                'À chaque push/PR : TypeScript, npm test, build, plus vérifications réelles avec shellcheck, nft -c -f et dnsmasq --test sur runner Ubuntu.',
+                'On every push/PR: TypeScript, npm test, build, plus real shellcheck, nft -c -f, and dnsmasq --test checks on Ubuntu.'
+              )}
+            </p>
+          </div>
         </div>
       </section>
 

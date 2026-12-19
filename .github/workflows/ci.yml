@@ -1,0 +1,67 @@
+name: SafeZone CI Verification
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: TypeScript type check
+        run: npm run lint
+
+      - name: Run full SafeZone automated test suite & export artifacts
+        run: node tests/verify_all.mjs --export-dir /tmp/safezone-ci
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Install real Linux verification tools (shellcheck, nftables, dnsmasq)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck nftables dnsmasq-base
+
+      - name: ShellCheck generated bash scripts
+        run: |
+          shellcheck -S warning \
+            /tmp/safezone-ci/install-debian-strict.sh \
+            /tmp/safezone-ci/install-atomic-strict.sh \
+            /tmp/safezone-ci/blocker-audit \
+            /tmp/safezone-ci/blocker-edit \
+            /tmp/safezone-ci/blocker-list-update \
+            /tmp/safezone-ci/blocker-safesearch \
+            /tmp/safezone-ci/blocker-guard \
+            /tmp/safezone-ci/blocker-selfheal \
+            /tmp/safezone-ci/blocker-apply-policies \
+            /tmp/safezone-ci/blocker-lockdown-user \
+            /tmp/safezone-ci/blocker-os-upgrade \
+            /tmp/safezone-ci/blocker-uninstall \
+            /tmp/safezone-ci/90-blocker-adulte
+
+      - name: Validate individual OpenSnitch JSON rule files
+        run: |
+          for f in /tmp/safezone-ci/sz-deny-*.json; do
+            python3 -m json.tool "$f" >/dev/null
+            echo "OK JSON: $f"
+          done
+
+      - name: Real nftables syntax check (nft -c -f)
+        run: |
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin blocker-adulte || true
+          sudo nft -c -f /tmp/safezone-ci/blocker-adulte.nft
+          sudo nft -c -f /tmp/safezone-ci/blocker-adulte-tunnels.nft
+
+      - name: Real dnsmasq config check (dnsmasq --test)
+        run: |
+          sudo install -d -m 0755 /var/lib/blocker-adulte/blocklists /run/blocker-adulte
+          sudo dnsmasq --test --conf-file=/tmp/safezone-ci/dnsmasq-blocker-adulte.conf

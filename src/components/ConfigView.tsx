@@ -200,6 +200,14 @@ export function ConfigView({ lang, config, onChange }: ConfigViewProps) {
                   descEn: 'Prevents automatic DoH discovery and Encrypted Client Hello hints.',
                 },
                 {
+                  checked: config.blockQuicGlobal,
+                  onChange: (v: boolean) => update({ blockQuicGlobal: v }),
+                  titleFr: 'Bloquer QUIC / HTTP3 (UDP 443) globalement',
+                  titleEn: 'Block QUIC / HTTP3 (UDP 443) globally',
+                  descFr: 'Force le repli vers TCP/443 pour un filtrage SNI, proxy HTTPS et navigateur fiable.',
+                  descEn: 'Forces fallback to TCP/443 for reliable SNI, HTTPS proxy, and browser filtering.',
+                },
+                {
                   checked: config.safesearch,
                   onChange: (v: boolean) => update({ safesearch: v }),
                   titleFr: 'SafeSearch forcé (VIP officiels uniquement)',
@@ -431,6 +439,21 @@ export function ConfigView({ lang, config, onChange }: ConfigViewProps) {
                   onChange={(e) => update({ mkinitcpioHook: e.target.checked })}
                   className="h-4 w-4 accent-slate-900 shrink-0 cursor-pointer"
                 />
+              </div>
+            )}
+
+            {config.osFamily === 'atomic' && (
+              <div className="mt-4 rounded-md border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
+                <div className="font-semibold text-slate-900">
+                  {m(lang, 'Mode atomique (Fedora Silverblue 45 / Kinoite / Bazzite)', 'Atomic mode (Fedora Silverblue 45 / Kinoite / Bazzite)')}
+                </div>
+                <p className="mt-1 leading-relaxed">
+                  {m(
+                    lang,
+                    'Installe tous les binaires sous /usr/local/{lib,sbin} (lien persistant /var/usrlocal), utilise rpm-ostree au lieu de dnf, ajoute des overrides Flatpak pour Firefox/Chrome/Chromium/Brave/Edge, applique restorecon SELinux et fournit sudo blocker-os-upgrade pour les mises à jour atomiques sans casser /etc.',
+                    'Installs all binaries under /usr/local/{lib,sbin} (persistent /var/usrlocal symlink), uses rpm-ostree instead of dnf, applies Flatpak overrides for Firefox/Chrome/Chromium/Brave/Edge, runs SELinux restorecon, and ships sudo blocker-os-upgrade for safe atomic upgrades.'
+                  )}
+                </p>
               </div>
             )}
 

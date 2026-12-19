@@ -1,6 +1,6 @@
 export type Lang = 'en' | 'fr';
 
-export type OsFamily = 'debian' | 'rhel' | 'arch' | 'suse' | 'alpine';
+export type OsFamily = 'debian' | 'rhel' | 'atomic' | 'arch' | 'suse' | 'alpine';
 
 export type StrictnessProfile = 'standard' | 'strict' | 'maximum';
 
@@ -37,6 +37,7 @@ export interface BlockerConfig {
   blockTailscalePort: boolean; // optional 41641/udp
   blockIpv6DnsStrict: boolean; // drop IPv6 DNS & enforce symmetric IPv6 filter
   blockEchAndSvcb: boolean; // filter-rr=64, 65 + browser ECH off
+  blockQuicGlobal: boolean; // drop generic UDP/443 so browsers fall back to TCP/443
   disableDevTools: boolean; // optional strict browser lock
   blockGuestAndProfiles: boolean; // disable guest mode & adding browser profiles
   mkinitcpioHook: boolean;

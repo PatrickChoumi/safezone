@@ -22,9 +22,10 @@ export function buildBlockerConf(config: BlockerConfig): string {
   ];
 
   return [
-    '# /etc/blocker-adulte/blocker.conf (SafeZone Hardened v2)',
+    '# /etc/blocker-adulte/blocker.conf (SafeZone Hardened v3)',
     `BLOCKER_LANG="${config.lang}"`,
     `BLOCKER_PROFILE="${config.profile}"`,
+    `BLOCKER_ATOMIC_OS="${config.osFamily === 'atomic' ? 'oui' : 'non'}"`,
     `BLOCKER_MKINITCPIO_HOOK="${config.mkinitcpioHook ? 'oui' : 'non'}"`,
     `BLOCKER_UPSTREAM_1="${config.upstream1.trim()}"`,
     `BLOCKER_UPSTREAM_2="${config.upstream2.trim()}"`,
@@ -36,6 +37,7 @@ export function buildBlockerConf(config: BlockerConfig): string {
     `BLOCKER_BLOCK_TAILSCALE_PORT="${config.blockTailscalePort ? 'oui' : 'non'}"`,
     `BLOCKER_BLOCK_IPV6_DNS_STRICT="${config.blockIpv6DnsStrict ? 'oui' : 'non'}"`,
     `BLOCKER_BLOCK_ECH_SVCB="${config.blockEchAndSvcb ? 'oui' : 'non'}"`,
+    `BLOCKER_BLOCK_QUIC_GLOBAL="${config.blockQuicGlobal ? 'oui' : 'non'}"`,
     `BLOCKER_DISABLE_DEVTOOLS="${config.disableDevTools ? 'oui' : 'non'}"`,
     `BLOCKER_COOLING_OFF_HOURS="${config.coolingOffHours}"`,
     `BLOCKER_PARTNER_SHA256="${config.partnerPasswordHash}"`,
@@ -158,12 +160,13 @@ export function buildSafeSearchConf(enabled: boolean): string {
 }
 
 export function buildNftablesMain(config: BlockerConfig): string {
-  const ipv4Elements = DOH_IPV4_LIST.map((ip) => `            ${ip},`).join('\n').replace(/,$/, '');
-  const ipv6Elements = DOH_IPV6_LIST.map((ip) => `            ${ip},`).join('\n').replace(/,$/, '');
+  const ipv4Elements = DOH_IPV4_LIST.map((ip, i) => `            ${ip}${i < DOH_IPV4_LIST.length - 1 ? ',' : ''}`).join('\n');
+  const ipv6Elements = DOH_IPV6_LIST.map((ip, i) => `            ${ip}${i < DOH_IPV6_LIST.length - 1 ? ',' : ''}`).join('\n');
 
   return `#!/usr/sbin/nft -f
-# blocker-adulte — forced DNS enforcement (Hardened IPv4 + IPv6 symmetric)
+# blocker-adulte — forced DNS enforcement (Hardened v3 IPv4 + IPv6 symmetric)
 # Installs to: /etc/nftables/blocker-adulte.nft
+# Note: all drop/reject rules live in filter chains (never in nat hooks).
 
 table ip blocker_adulte_nat
 delete table ip blocker_adulte_nat
@@ -198,34 +201,6 @@ table ip blocker_adulte_nat {
     }
 }
 
-table ip6 blocker_adulte_nat
-delete table ip6 blocker_adulte_nat
-table ip6 blocker_adulte_nat {
-    set reseaux_locaux_v6 {
-        type ipv6_addr
-        flags interval
-        elements = {
-            ::1,
-            fc00::/7,
-            fe80::/10,
-            ff00::/8
-        }
-    }
-
-    chain output {
-        type nat hook output priority dstnat; policy accept;
-        meta skuid "blocker-adulte" return
-        ip6 daddr ::1 return
-        ${
-          config.blockIpv6DnsStrict
-            ? 'meta l4proto { tcp, udp } th dport 53 drop comment "IPv6 plaintext DNS dropped -> force IPv4 local resolver"'
-            : '# IPv6 strict drop disabled'
-        }
-        ip6 daddr @reseaux_locaux_v6 return
-        meta l4proto { tcp, udp } th dport { 1053, 5053, 5300, 5335, 5353, 5453, 8053, 15353 } drop comment "IPv6 alt DNS dropped"
-    }
-}
-
 table ip blocker_adulte_base_nat
 delete table ip blocker_adulte_base_nat
 table ip blocker_adulte_base_nat {
@@ -253,6 +228,17 @@ table inet blocker_adulte_base {
 table inet blocker_adulte
 delete table inet blocker_adulte
 table inet blocker_adulte {
+    set reseaux_locaux_v6 {
+        type ipv6_addr
+        flags interval
+        elements = {
+            ::1,
+            fc00::/7,
+            fe80::/10,
+            ff00::/8
+        }
+    }
+
     set doh_ipv4 {
         type ipv4_addr
         flags interval
@@ -275,6 +261,18 @@ ${ipv6Elements}
         ip daddr 127.0.0.0/8 accept
         ip6 daddr ::1 accept
 
+        # IPv6 plaintext & alternate DNS dropped in filter hook (forces IPv4 127.0.0.1:53)
+        ${
+          config.blockIpv6DnsStrict
+            ? 'ip6 daddr != ::1 meta l4proto { tcp, udp } th dport 53 drop comment "IPv6 plaintext DNS dropped"'
+            : '# IPv6 strict drop disabled'
+        }
+        ${
+          config.blockIpv6DnsStrict
+            ? 'ip6 daddr != @reseaux_locaux_v6 meta l4proto { tcp, udp } th dport { 1053, 5053, 5300, 5335, 5353, 5453, 8053, 15353 } drop comment "IPv6 alt DNS dropped"'
+            : '# IPv6 alt DNS drop disabled'
+        }
+
         # DoT & DoQ (IPv4 + IPv6 via inet family)
         tcp dport 853 reject with tcp reset comment "DoT blocked"
         udp dport { 853, 784, 8853 } drop comment "DoQ blocked"
@@ -284,30 +282,48 @@ ${ipv6Elements}
         tcp dport 443 ip6 daddr @doh_ipv6 reject with tcp reset comment "DoH v6 blocked"
         udp dport 443 ip daddr @doh_ipv4 drop comment "DoH/QUIC v4 blocked"
         udp dport 443 ip6 daddr @doh_ipv6 drop comment "DoH/QUIC v6 blocked"
+        ${
+          config.blockQuicGlobal
+            ? 'udp dport 443 drop comment "Global QUIC/HTTP3 blocked -> force TCP/443"'
+            : '# Global QUIC blocking disabled'
+        }
     }
 
     chain forward {
         type filter hook forward priority filter; policy accept;
         tcp dport 853 reject with tcp reset
         udp dport { 853, 784, 8853 } drop
-        meta l4proto { tcp, udp } th dport 53 ip6 daddr != ::1 drop comment "Forwarded IPv6 DNS dropped"
+        ${
+          config.blockIpv6DnsStrict
+            ? 'ip6 daddr != ::1 meta l4proto { tcp, udp } th dport 53 drop comment "Forwarded IPv6 DNS dropped"'
+            : '# Forwarded IPv6 DNS drop disabled'
+        }
         tcp dport 443 ip daddr @doh_ipv4 reject with tcp reset
         tcp dport 443 ip6 daddr @doh_ipv6 reject with tcp reset
         udp dport 443 ip daddr @doh_ipv4 drop
         udp dport 443 ip6 daddr @doh_ipv6 drop
+        ${
+          config.blockQuicGlobal
+            ? 'udp dport 443 drop comment "Forwarded global QUIC/HTTP3 blocked"'
+            : '# Forwarded global QUIC blocking disabled'
+        }
     }
 }`;
 }
 
 export function buildNftablesTunnels(config: BlockerConfig): string {
-  const torV4 = TOR_AUTHORITIES_IPV4.map((t) => `            ${t.ip},  # ${t.name}`).join('\n').replace(/,(\s+#)/, '$1');
-  const torV6 = TOR_AUTHORITIES_IPV6.map((t) => `            ${t.ip},  # ${t.name}`).join('\n').replace(/,(\s+#)/, '$1');
+  const torV4 = TOR_AUTHORITIES_IPV4.map(
+    (t, i) => `            ${t.ip}${i < TOR_AUTHORITIES_IPV4.length - 1 ? ',' : ''}  # ${t.name}`
+  ).join('\n');
+  const torV6 = TOR_AUTHORITIES_IPV6.map(
+    (t, i) => `            ${t.ip}${i < TOR_AUTHORITIES_IPV6.length - 1 ? ',' : ''}  # ${t.name}`
+  ).join('\n');
   const tailscaleRule = config.blockTailscalePort
     ? '        udp dport 41641 drop comment "Tailscale / WireGuard mesh default port"\n'
     : '';
 
   return `#!/usr/sbin/nft -f
-# blocker-adulte — Tor, VPN & proxy tunnel blocking (Hardened IPv4 + IPv6)
+# blocker-adulte — Tor, VPN & proxy tunnel blocking (Hardened v3 IPv4 + IPv6)
 # Installs to: /etc/nftables/blocker-adulte-tunnels.nft
 # Loaded when BLOCKER_BLOCK_TUNNELS="oui"
 
@@ -474,8 +490,10 @@ export function buildChromiumFamilyPolicy(
   return JSON.stringify(obj, null, 2);
 }
 
-export function buildAuditdRules(): string {
-  return `# /etc/audit/rules.d/blocker-adulte.rules (Hardened)
+export function buildAuditdRules(isAtomic = false): string {
+  const libDir = isAtomic ? '/usr/local/lib/blocker-adulte' : '/usr/lib/blocker-adulte';
+  const sbinDir = isAtomic ? '/usr/local/sbin' : '/usr/sbin';
+  return `# /etc/audit/rules.d/blocker-adulte.rules (Hardened v3)
 -w /etc/hosts -p wa -k blocker-adulte
 -w /etc/resolv.conf -p wa -k blocker-adulte
 -w /etc/nsswitch.conf -p wa -k blocker-adulte
@@ -483,6 +501,7 @@ export function buildAuditdRules(): string {
 -w /etc/systemd/resolved.conf.d/blocker-adulte.conf -p wa -k blocker-adulte
 -w /etc/dnsmasq.d/blocker-adulte.conf -p wa -k blocker-adulte
 -w /etc/nftables.conf -p wa -k blocker-adulte-nftables
+-w /etc/sysconfig/nftables.conf -p wa -k blocker-adulte-nftables
 -w /etc/nftables/blocker-adulte.nft -p wa -k blocker-adulte-nftables
 -w /etc/nftables/blocker-adulte-tunnels.nft -p wa -k blocker-adulte-nftables
 -w /etc/firefox/policies -p wa -k blocker-adulte-policies
@@ -491,14 +510,175 @@ export function buildAuditdRules(): string {
 -w /etc/opt/chromium/policies/managed -p wa -k blocker-adulte-policies
 -w /etc/brave/policies/managed -p wa -k blocker-adulte-policies
 -w /etc/opt/edge/policies/managed -p wa -k blocker-adulte-policies
--w /usr/lib/blocker-adulte -p wa -k blocker-adulte-bin
--w /usr/sbin/blocker-uninstall -p wa -k blocker-adulte-bin
+-w ${libDir} -p wa -k blocker-adulte-bin
+-w ${sbinDir}/blocker-uninstall -p wa -k blocker-adulte-bin
+-w ${sbinDir}/blocker-edit -p wa -k blocker-adulte-bin
+-w /var/lib/blocker-adulte/baseline -p wa -k blocker-adulte-uninstall
 -w /var/lib/blocker-adulte/unlock-request -p wa -k blocker-adulte-uninstall
 -w /etc/NetworkManager/dispatcher.d/90-blocker-adulte -p wa -k blocker-adulte`;
 }
 
+export function getOpenSnitchRuleFiles(): { filename: string; content: string }[] {
+  const mkRule = (name: string, processPath: string, comment: string) => ({
+    created: '2026-12-19T00:00:00Z',
+    updated: '2026-12-19T00:00:00Z',
+    name,
+    description: comment,
+    enabled: true,
+    precedence: true,
+    action: 'deny',
+    duration: 'always',
+    operator: {
+      type: 'regexp',
+      operand: 'process.path',
+      data: processPath,
+      sensitive: false,
+    },
+  });
+
+  return [
+    {
+      filename: 'sz-deny-tor-stack.json',
+      content: JSON.stringify(
+        mkRule(
+          'sz-deny-tor-stack',
+          '(^|/)(tor|tor-browser|obfs4proxy|snowflake-client|lyrebird|torbrowser-launcher)$',
+          'Block Tor daemon and pluggable transports (obfs4/Snowflake) regardless of port/IP'
+        ),
+        null,
+        2
+      ),
+    },
+    {
+      filename: 'sz-deny-vpn-binaries.json',
+      content: JSON.stringify(
+        mkRule(
+          'sz-deny-vpn-binaries',
+          '(^|/)(openvpn|wg-quick|wireguard-go|nordvpnd|protonvpn.*|windscribe.*|mullvad-daemon|psiphon.*|warp-svc|zerotier-one)$',
+          'Block VPN client binaries even when tunneling over TCP/443'
+        ),
+        null,
+        2
+      ),
+    },
+    {
+      filename: 'sz-deny-proxies.json',
+      content: JSON.stringify(
+        mkRule(
+          'sz-deny-proxies',
+          '(^|/)(privoxy|shadowsocks.*|ss-local|v2ray|xray|clash|sing-box|chisel|ngrok)$',
+          'Block local circumvention proxies and tunneling tools'
+        ),
+        null,
+        2
+      ),
+    },
+  ];
+}
+
+export function buildOpenSnitchRules(): string {
+  // Combined preview with clear filename headers (real installs write one JSON object per file).
+  return getOpenSnitchRuleFiles()
+    .map((f) => `# /etc/opensnitchd/rules/${f.filename}\n${f.content}`)
+    .join('\n\n');
+}
+
+export function buildNetworkManagerDispatcher(): string {
+  return `#!/usr/bin/env bash
+# /etc/NetworkManager/dispatcher.d/90-blocker-adulte
+# Locks DHCP/Wi-Fi/hotspot reconnects to local SafeZone resolver (127.0.0.1)
+# so ISP DNS leases never overwrite routing.
+set -uo pipefail
+
+IFACE="\${1:-}"
+ACTION="\${2:-}"
+OPTOUT="/run/blocker-adulte/uninstall-in-progress"
+
+[[ -e "\${OPTOUT}" ]] && exit 0
+[[ -z "\${IFACE}" || "\${IFACE}" == "lo" ]] && exit 0
+
+case "\${ACTION}" in
+    up|dhcp4-change|dhcp6-change|vpn-up|connectivity-change)
+        if command -v resolvectl >/dev/null 2>&1; then
+            resolvectl dns "\${IFACE}" 127.0.0.1 2>/dev/null || true
+            resolvectl domain "\${IFACE}" "~." 2>/dev/null || true
+            resolvectl dnsovertls "\${IFACE}" no 2>/dev/null || true
+            resolvectl llmnr "\${IFACE}" no 2>/dev/null || true
+            resolvectl mdns "\${IFACE}" no 2>/dev/null || true
+        fi
+        ;;
+esac
+exit 0
+`;
+}
+
+export function buildSquidSslBumpConf(): string {
+  return `# /etc/squid/conf.d/safezone-ssl-bump.conf (OPTIONAL ADVANCED LAYER)
+# Purpose: Inspect HTTPS URL paths & keywords inside mixed platforms
+# (e.g. reddit.com/r/..., x.com/...) where DNS filtering alone is blind.
+#
+# Prerequisites:
+#   1. Generate a local Root CA:
+#      sudo install -d -m 0700 /etc/squid/ssl_cert
+#      sudo openssl req -new -newkey rsa:4096 -days 3650 -nodes -x509 \\
+#        -keyout /etc/squid/ssl_cert/safezoneCA.key \\
+#        -out /etc/squid/ssl_cert/safezoneCA.pem \\
+#        -subj "/CN=SafeZone Local Inspection CA"
+#   2. Trust safezoneCA.pem in the OS & browser certificate stores
+#      (update-ca-trust / update-ca-certificates + Firefox Enterprise Roots).
+#   3. Initialize certificate cache:
+#      sudo /usr/lib64/squid/security_file_certgen -c -s /var/lib/squid/ssl_db -M 16MB
+#
+# WARNING: Do NOT bump banking/health/auth domains — add them to no_bump ACL.
+
+http_port 127.0.0.1:3128
+http_port 127.0.0.1:3129 ssl-bump generate-host-certificates=on dynamic_cert_mem_cache_size=16MB cert=/etc/squid/ssl_cert/safezoneCA.pem key=/etc/squid/ssl_cert/safezoneCA.key
+
+sslcrtd_program /usr/lib64/squid/security_file_certgen -s /var/lib/squid/ssl_db -M 16MB
+sslcrtd_children 4
+
+acl step1 at_step SslBump1
+acl no_bump ssl::server_name .gov .bank .paypal.com .stripe.com .accounts.google.com
+
+ssl_bump peek step1
+ssl_bump splice no_bump
+ssl_bump bump all
+
+# Forward decrypted traffic to local e2guardian (127.0.0.1:8080) for URL/phrase filtering
+cache_peer 127.0.0.1 parent 8080 0 no-query default
+never_direct allow all
+http_access allow localhost
+http_access deny all`;
+}
+
+export function buildE2GuardianBannedUrls(): string {
+  return `# /etc/e2guardian/lists/bannedurllist (SafeZone URL-path supplement)
+# Pair with Squid SSL Bump above to catch NSFW sub-paths on mixed platforms.
+# DNS-only filtering cannot inspect these paths.
+
+reddit.com/r/nsfw
+reddit.com/r/gonewild
+reddit.com/r/porn
+reddit.com/r/hentai
+reddit.com/r/rule34
+reddit.com/r/onlyfans
+reddit.com/r/realgirls
+reddit.com/r/xxx
+reddit.com/over18
+old.reddit.com/r/nsfw
+old.reddit.com/r/gonewild
+tumblr.com/tagged/nsfw
+deviantart.com/tag/nsfw
+pixiv.net/en/tags/r-18
+x.com/search?q=nsfw`;
+}
+
 export function buildManualUninstallProcedure(config: BlockerConfig, lang: Lang): string {
   const profile = OS_PROFILES[config.osFamily];
+  const isAtomic = config.osFamily === 'atomic';
+  const libDir = isAtomic ? '/usr/local/lib/blocker-adulte' : '/usr/lib/blocker-adulte';
+  const shareDir = isAtomic ? '/usr/local/share/blocker-adulte' : '/usr/share/blocker-adulte';
+  const sbinDir = isAtomic ? '/usr/local/sbin' : '/usr/sbin';
   const isEn = lang === 'en';
   const files = PROTECTED_FILES.join(' \\\n        ');
 
@@ -519,26 +699,32 @@ export function buildManualUninstallProcedure(config: BlockerConfig, lang: Lang)
     '  echo manuel | sudo tee /run/blocker-adulte/uninstall-in-progress',
     '  sudo systemctl disable --now blocker-guard.service',
     '  sudo systemctl disable --now blocker-resolver.service',
-    '  sudo systemctl disable --now blocker-selfheal.timer blocker-list-update.timer',
+    '  sudo systemctl disable --now blocker-selfheal.timer blocker-list-update.timer blocker-policies.path',
     '',
     isEn ? '# Phase 2 — lift immutability' : '# Phase 2 — lever l’immuabilité',
     `  sudo chattr -i ${files}`,
     '',
-    isEn ? '# Phase 3 — package and browser policies' : '# Phase 3 — paquet et policies navigateur',
-    `  sudo ${profile.purgeCommand}`,
+    isEn ? '# Phase 3 — files, units, and browser policies' : '# Phase 3 — fichiers, unités et policies navigateur',
+    isAtomic
+      ? '  # On Silverblue/Atomic, remove Flatpak overrides and /usr/local files:'
+      : `  sudo ${profile.purgeCommand}`,
     '  sudo rm -f /etc/firefox/policies/policies.json \\',
     '      /etc/opt/chrome/policies/managed/blocker-adulte.json \\',
     '      /etc/chromium/policies/managed/blocker-adulte.json \\',
     '      /etc/opt/chromium/policies/managed/blocker-adulte.json \\',
     '      /etc/brave/policies/managed/blocker-adulte.json \\',
-    '      /etc/opt/edge/policies/managed/blocker-adulte.json',
+    '      /etc/opt/edge/policies/managed/blocker-adulte.json \\',
+    '      /etc/NetworkManager/dispatcher.d/90-blocker-adulte',
+    '  sudo rm -f /etc/opensnitchd/rules/sz-deny-tor-stack.json /etc/opensnitchd/rules/sz-deny-vpn-binaries.json /etc/opensnitchd/rules/sz-deny-proxies.json',
+    `  sudo rm -rf ${libDir} ${shareDir} /etc/blocker-adulte`,
+    `  sudo rm -f ${sbinDir}/blocker-audit ${sbinDir}/blocker-edit ${sbinDir}/blocker-uninstall ${sbinDir}/blocker-os-upgrade ${sbinDir}/blocker-lockdown-user`,
+    '  sudo rm -f /etc/systemd/system/blocker-*.service /etc/systemd/system/blocker-*.timer /etc/systemd/system/blocker-*.path',
     '  sudo rm -f /etc/systemd/system/*.target.wants/blocker-*',
     '',
     isEn ? '# Phase 4 — initramfs, nftables, auditd, system user' : '# Phase 4 — initramfs, nftables, auditd, utilisateur système',
     `  sudo ${profile.initramfsRebuild}`,
     `  sudo sed -i '/blocker-adulte/d' ${profile.nftPersistFile}`,
     '  sudo nft delete table ip blocker_adulte_nat',
-    '  sudo nft delete table ip6 blocker_adulte_nat',
     '  sudo nft delete table inet blocker_adulte',
     '  sudo nft delete table inet blocker_adulte_tunnels',
     '  sudo nft delete table ip blocker_adulte_base_nat',
@@ -622,7 +808,28 @@ export function getPolicyTemplates(config: BlockerConfig) {
       title: 'auditd watch rules',
       path: '/etc/audit/rules.d/blocker-adulte.rules',
       category: 'Audit logging',
-      content: buildAuditdRules(),
+      content: buildAuditdRules(config.osFamily === 'atomic'),
+    },
+    {
+      id: 'opensnitch',
+      title: 'OpenSnitch per-process rules (3 files)',
+      path: '/etc/opensnitchd/rules/sz-deny-*.json',
+      category: 'Process firewall',
+      content: buildOpenSnitchRules(),
+    },
+    {
+      id: 'squid-ssl',
+      title: 'Squid SSL Bump (HTTPS inspect)',
+      path: '/etc/squid/conf.d/safezone-ssl-bump.conf',
+      category: 'Deep HTTPS (opt-in)',
+      content: buildSquidSslBumpConf(),
+    },
+    {
+      id: 'e2guardian-urls',
+      title: 'e2guardian NSFW URL paths',
+      path: '/etc/e2guardian/lists/bannedurllist',
+      category: 'Deep HTTPS (opt-in)',
+      content: buildE2GuardianBannedUrls(),
     },
   ];
 }

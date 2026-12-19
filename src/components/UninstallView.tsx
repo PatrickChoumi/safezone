@@ -103,9 +103,9 @@ export function UninstallView({
       titleFr: 'Phase 4 — initramfs, nftables (v4+v6), auditd, utilisateur',
       titleEn: 'Phase 4 — initramfs, nftables (v4+v6), auditd, user',
       descFr:
-        'Retire le hook initramfs et reconstruit l’image, supprime les 6 tables nftables, la ligne d’inclusion, auditd et l’utilisateur blocker-adulte.',
+        'Retire le hook initramfs et reconstruit l’image, supprime les 5 tables nftables, la ligne d’inclusion, auditd et l’utilisateur blocker-adulte.',
       descEn:
-        'Removes the initramfs hook and rebuilds the image, deletes all 6 nftables tables, include line, auditd rules, and blocker-adulte user.',
+        'Removes the initramfs hook and rebuilds the image, deletes all 5 nftables tables, include line, auditd rules, and blocker-adulte user.',
       noteFr: 'Après cette phase, la résolution DNS redevient normale.',
       noteEn: 'After this phase, DNS resolution returns to normal.',
     },

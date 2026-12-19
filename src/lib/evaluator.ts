@@ -233,6 +233,17 @@ export function evaluateHardeningAudit(
     });
   }
 
+  if (!config.blockQuicGlobal) {
+    findings.push({
+      id: 'quic-open',
+      severity: 'warning',
+      titleFr: 'QUIC / HTTP3 (UDP 443) non bloqué globalement',
+      titleEn: 'Global QUIC / HTTP3 (UDP 443) not blocked',
+      detailFr: 'Le bloquer force le repli TCP/443 pour un filtrage SNI/proxy/navigateur plus prévisible.',
+      detailEn: 'Blocking it forces TCP/443 fallback for more predictable SNI/proxy/browser filtering.',
+    });
+  }
+
   if (!config.blockNoSafeSearchEngines) {
     findings.push({
       id: 'non-vip-engines',
@@ -285,6 +296,17 @@ export function evaluateHardeningAudit(
       titleEn: 'Potential Docker + chattr +i /etc/hosts conflict',
       detailFr: 'Utilisez BLOCKER_LOCK_HOSTS="auto" si Docker/podman doit modifier /etc/hosts.',
       detailEn: 'Use BLOCKER_LOCK_HOSTS="auto" if Docker/podman updates /etc/hosts.',
+    });
+  }
+
+  if (profile.family === 'atomic' && config.lockHosts === 'oui') {
+    findings.push({
+      id: 'atomic-hosts-lock',
+      severity: 'warning',
+      titleFr: 'Silverblue / Atomic : chattr +i forcé sur /etc/hosts',
+      titleEn: 'Silverblue / Atomic: forced chattr +i on /etc/hosts',
+      detailFr: 'Peut bloquer les fusions /etc lors de rpm-ostree upgrade. Utilisez blocker-os-upgrade ou BLOCKER_LOCK_HOSTS="auto".',
+      detailEn: 'Can break /etc merges during rpm-ostree upgrade. Use blocker-os-upgrade or BLOCKER_LOCK_HOSTS="auto".',
     });
   }
 
@@ -590,10 +612,10 @@ export function evaluateComponents(
     labelFr: '8. Journalisation auditd',
     labelEn: '8. auditd logging',
     state: auditInstalled ? 'ok' : 'degraded',
-    summaryFr: auditInstalled ? '19 watches configurés' : 'retiré',
-    summaryEn: auditInstalled ? '19 watches configured' : 'removed',
-    detailFr: '/etc/audit/rules.d/blocker-adulte.rules (inclut unlock-request)',
-    detailEn: '/etc/audit/rules.d/blocker-adulte.rules (includes unlock-request)',
+    summaryFr: auditInstalled ? '20 watches configurés' : 'retiré',
+    summaryEn: auditInstalled ? '20 watches configured' : 'removed',
+    detailFr: '/etc/audit/rules.d/blocker-adulte.rules (inclut sysconfig/nftables & unlock-request)',
+    detailEn: '/etc/audit/rules.d/blocker-adulte.rules (incl. sysconfig/nftables & unlock-request)',
     recoveredBy: '—',
   });
 
