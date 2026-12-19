@@ -1,0 +1,621 @@
+import type { BlockerConfig, ComponentStatus, HardeningFinding, UninstallState } from '../types';
+import {
+  BASE_DOH_DOMAINS,
+  BASE_VPN_PROXY_DOMAINS,
+  NO_SAFESEARCH_SEARCH_ENGINES,
+  OS_PROFILES,
+  SAFESEARCH_ENTRIES,
+  domainMatchesRule,
+  isValidHttpsUrl,
+  isValidIpAddress,
+} from '../data/repoData';
+
+export interface ProbeResult {
+  domain: string;
+  category: 'bypass' | 'safesearch' | 'legitimate';
+  outcome: 'blocked' | 'enforced' | 'reachable' | 'bypassed' | 'unfiltered';
+  detailFr: string;
+  detailEn: string;
+  answer: string;
+}
+
+export function evaluateDomainQuery(
+  rawDomain: string,
+  config: BlockerConfig,
+  personalDomains: string[],
+  uninstall: UninstallState
+): {
+  status: 'blocked' | 'safesearch' | 'allowed' | 'disabled';
+  answer: string;
+  reasonFr: string;
+  reasonEn: string;
+} {
+  const q = rawDomain
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/\/.*$/, '');
+
+  const resolverRunning = !uninstall.phase1Done && !uninstall.phase3Done;
+  if (!resolverRunning) {
+    return {
+      status: 'disabled',
+      answer: 'bypassed (resolver stopped)',
+      reasonFr: 'blocker-resolver.service est arrêté — aucun filtrage DNS actif.',
+      reasonEn: 'blocker-resolver.service is stopped — no active DNS filtering.',
+    };
+  }
+
+  for (const rule of personalDomains) {
+    if (domainMatchesRule(q, rule)) {
+      return {
+        status: 'blocked',
+        answer: 'NXDOMAIN (0.0.0.0)',
+        reasonFr: `Couvert par la liste personnelle 50-perso.conf (address=/${rule}/#).`,
+        reasonEn: `Matched personal blocklist 50-perso.conf (address=/${rule}/#).`,
+      };
+    }
+  }
+
+  for (const rule of BASE_DOH_DOMAINS) {
+    if (domainMatchesRule(q, rule)) {
+      return {
+        status: 'blocked',
+        answer: 'NXDOMAIN (0.0.0.0)',
+        reasonFr: `Résolveur DoH bloqué par 00-base.conf (address=/${rule}/#).`,
+        reasonEn: `DoH resolver blocked by 00-base.conf (address=/${rule}/#).`,
+      };
+    }
+  }
+
+  for (const rule of BASE_VPN_PROXY_DOMAINS) {
+    if (domainMatchesRule(q, rule)) {
+      return {
+        status: 'blocked',
+        answer: 'NXDOMAIN (0.0.0.0)',
+        reasonFr: `VPN/Tor/proxy bloqué par 00-base.conf (address=/${rule}/#).`,
+        reasonEn: `VPN/Tor/proxy blocked by 00-base.conf (address=/${rule}/#).`,
+      };
+    }
+  }
+
+  if (config.blockNoSafeSearchEngines) {
+    for (const rule of NO_SAFESEARCH_SEARCH_ENGINES) {
+      if (domainMatchesRule(q, rule)) {
+        return {
+          status: 'blocked',
+          answer: 'NXDOMAIN (0.0.0.0)',
+          reasonFr: `Moteur sans SafeSearch DNS garanti bloqué (${rule}).`,
+          reasonEn: `Search engine without guaranteed DNS SafeSearch blocked (${rule}).`,
+        };
+      }
+    }
+  }
+
+  if (config.safesearch) {
+    for (const entry of SAFESEARCH_ENTRIES) {
+      if (entry.domains.some((d) => d === q)) {
+        return {
+          status: 'safesearch',
+          answer: `${entry.sampleIpv4} (${entry.strictHost})`,
+          reasonFr: `Redirigé vers VIP strict vérifié via 05-safesearch.conf (${entry.engine}).`,
+          reasonEn: `Redirected to verified strict VIP via 05-safesearch.conf (${entry.engine}).`,
+        };
+      }
+    }
+  }
+
+  return {
+    status: 'allowed',
+    answer: `forwarded -> ${config.upstream1}`,
+    reasonFr: `Transmis au résolveur amont filtrant (${config.upstream1}).`,
+    reasonEn: `Forwarded to filtering upstream resolver (${config.upstream1}).`,
+  };
+}
+
+export function runLiveProbes(
+  config: BlockerConfig,
+  personalDomains: string[],
+  uninstall: UninstallState
+): ProbeResult[] {
+  const bypassTargets = [
+    'dns.google',
+    'unfiltered.adguard-dns.com',
+    'nordvpn.com',
+    'torproject.org',
+    ...(config.blockNoSafeSearchEngines ? ['yandex.com', 'search.brave.com'] : []),
+  ];
+  const safesearchTargets = ['www.google.com', 'www.youtube.com', 'www2.bing.com', 'duckduckgo.com'];
+  const legitTargets = ['mail.google.com', 'wikipedia.org', 'github.com'];
+
+  const results: ProbeResult[] = [];
+
+  for (const domain of bypassTargets) {
+    const res = evaluateDomainQuery(domain, config, personalDomains, uninstall);
+    results.push({
+      domain,
+      category: 'bypass',
+      outcome: res.status === 'blocked' ? 'blocked' : 'bypassed',
+      detailFr: res.status === 'blocked' ? 'bloqué' : 'RÉSOUT',
+      detailEn: res.status === 'blocked' ? 'blocked' : 'RESOLVES',
+      answer: res.answer,
+    });
+  }
+
+  for (const domain of safesearchTargets) {
+    const res = evaluateDomainQuery(domain, config, personalDomains, uninstall);
+    results.push({
+      domain,
+      category: 'safesearch',
+      outcome: res.status === 'safesearch' ? 'enforced' : 'unfiltered',
+      detailFr: res.status === 'safesearch' ? 'forcé' : 'NON forcé',
+      detailEn: res.status === 'safesearch' ? 'enforced' : 'NOT enforced',
+      answer: res.answer,
+    });
+  }
+
+  for (const domain of legitTargets) {
+    const res = evaluateDomainQuery(domain, config, personalDomains, uninstall);
+    results.push({
+      domain,
+      category: 'legitimate',
+      outcome: res.status === 'blocked' ? 'bypassed' : 'reachable',
+      detailFr: res.status === 'blocked' ? 'BLOQUÉ À TORT' : 'accessible',
+      detailEn: res.status === 'blocked' ? 'WRONGLY BLOCKED' : 'reachable',
+      answer: res.answer,
+    });
+  }
+
+  return results;
+}
+
+export function evaluateHardeningAudit(
+  config: BlockerConfig,
+  personalDomains: string[]
+): HardeningFinding[] {
+  const findings: HardeningFinding[] = [];
+  const profile = OS_PROFILES[config.osFamily];
+
+  if (!isValidIpAddress(config.upstream1)) {
+    findings.push({
+      id: 'bad-upstream-1',
+      severity: 'critical',
+      titleFr: 'Adresse BLOCKER_UPSTREAM_1 invalide',
+      titleEn: 'Invalid BLOCKER_UPSTREAM_1 address',
+      detailFr: 'dnsmasq refuserait de démarrer sans IPv4/IPv6 valide.',
+      detailEn: 'dnsmasq would refuse to start without a valid IPv4/IPv6 address.',
+    });
+  }
+
+  if (config.upstream2.trim() && !isValidIpAddress(config.upstream2)) {
+    findings.push({
+      id: 'bad-upstream-2',
+      severity: 'critical',
+      titleFr: 'Adresse BLOCKER_UPSTREAM_2 invalide',
+      titleEn: 'Invalid BLOCKER_UPSTREAM_2 address',
+      detailFr: 'Corrigez ou videz l’amont secondaire avant export.',
+      detailEn: 'Fix or clear the secondary upstream before exporting.',
+    });
+  }
+
+  for (const u of config.customListUrls) {
+    if (!isValidHttpsUrl(u)) {
+      findings.push({
+        id: `bad-url-${u}`,
+        severity: 'warning',
+        titleFr: `URL de liste non HTTPS ignorée`,
+        titleEn: `Non-HTTPS list URL ignored`,
+        detailFr: `blocker-list-update exige https:// (${u}).`,
+        detailEn: `blocker-list-update requires https:// (${u}).`,
+      });
+    }
+  }
+
+  if (!config.blockIpv6DnsStrict) {
+    findings.push({
+      id: 'ipv6-leak',
+      severity: 'critical',
+      titleFr: 'Fuite DNS IPv6 ouverte',
+      titleEn: 'IPv6 DNS leak open',
+      detailFr: 'Activez le blocage strict DNS IPv6 pour empêcher le contournement hors de 127.0.0.1:53.',
+      detailEn: 'Enable strict IPv6 DNS drop to prevent bypassing 127.0.0.1:53.',
+    });
+  }
+
+  if (!config.blockEchAndSvcb) {
+    findings.push({
+      id: 'ech-open',
+      severity: 'warning',
+      titleFr: 'ECH / SVCB (type 64) non désactivé',
+      titleEn: 'ECH / SVCB (type 64) not suppressed',
+      detailFr: 'Les navigateurs peuvent découvrir des endpoints DoH alternatifs via les enregistrements SVCB.',
+      detailEn: 'Browsers may discover alternate DoH endpoints via SVCB records.',
+    });
+  }
+
+  if (!config.blockNoSafeSearchEngines) {
+    findings.push({
+      id: 'non-vip-engines',
+      severity: 'warning',
+      titleFr: 'Yandex et Brave Search non bloqués',
+      titleEn: 'Yandex & Brave Search allowed',
+      detailFr: 'Ces moteurs n’offrent pas de VIP DNS SafeSearch universel et peuvent retourner du contenu explicite.',
+      detailEn: 'These engines lack guaranteed universal DNS SafeSearch VIPs and may return explicit results.',
+    });
+  }
+
+  if (!config.blockTunnels) {
+    findings.push({
+      id: 'tunnels-open',
+      severity: 'critical',
+      titleFr: 'Blocage Tor & VPN désactivé',
+      titleEn: 'Tor & VPN blocking disabled',
+      detailFr: 'Tor Browser, WireGuard et OpenVPN contournent intégralement le résolveur local.',
+      detailEn: 'Tor Browser, WireGuard, and OpenVPN completely bypass the local resolver.',
+    });
+  }
+
+  if (!config.safesearch) {
+    findings.push({
+      id: 'safesearch-off',
+      severity: 'critical',
+      titleFr: 'SafeSearch désactivé',
+      titleEn: 'SafeSearch disabled',
+      detailFr: 'Google Images, YouTube et Bing servent du contenu adulte sans restriction.',
+      detailEn: 'Google Images, YouTube, and Bing serve unrestricted adult content.',
+    });
+  }
+
+  if (config.enabledSourceIds.length === 0 && config.customListUrls.length === 0) {
+    findings.push({
+      id: 'no-sources',
+      severity: 'critical',
+      titleFr: 'Aucune source de liste adulte active',
+      titleEn: 'No adult blocklist sources enabled',
+      detailFr: 'Activez au moins HaGeZi NSFW, OISD NSFW ou StevenBlack porn-only.',
+      detailEn: 'Enable at least HaGeZi NSFW, OISD NSFW, or StevenBlack porn-only.',
+    });
+  }
+
+  if (config.dockerDetected && config.lockHosts === 'oui') {
+    findings.push({
+      id: 'docker-hosts',
+      severity: 'warning',
+      titleFr: 'Conflit potentiel Docker + chattr +i /etc/hosts',
+      titleEn: 'Potential Docker + chattr +i /etc/hosts conflict',
+      detailFr: 'Utilisez BLOCKER_LOCK_HOSTS="auto" si Docker/podman doit modifier /etc/hosts.',
+      detailEn: 'Use BLOCKER_LOCK_HOSTS="auto" if Docker/podman updates /etc/hosts.',
+    });
+  }
+
+  if (profile.family === 'arch' && !config.mkinitcpioHook) {
+    findings.push({
+      id: 'arch-mkinitcpio',
+      severity: 'warning',
+      titleFr: 'Arch Linux : hook mkinitcpio non activé dans HOOKS',
+      titleEn: 'Arch Linux: mkinitcpio hook not added to HOOKS',
+      detailFr: 'La protection pré-démarrage (mode recovery) ne s’exécutera pas sans BLOCKER_MKINITCPIO_HOOK="oui".',
+      detailEn: 'Pre-boot recovery protection will not execute without BLOCKER_MKINITCPIO_HOOK="oui".',
+    });
+  }
+
+  if (config.coolingOffHours === 0 && !config.partnerPasswordHash) {
+    findings.push({
+      id: 'no-impulse-lock',
+      severity: 'warning',
+      titleFr: 'Aucun délai ni mot de passe tiers au retrait',
+      titleEn: 'No cooling-off delay or partner lock configured',
+      detailFr: 'Sans délai (24–168 h) ni clé tierce SHA-256, les 4 phases peuvent être enchaînées en quelques minutes.',
+      detailEn: 'Without a delay (24–168 h) or SHA-256 partner key, all 4 phases can be run back-to-back.',
+    });
+  }
+
+  if (personalDomains.length === 0) {
+    findings.push({
+      id: 'no-social-blocks',
+      severity: 'warning',
+      titleFr: 'Liste personnelle vide (Reddit / X / Tumblr accessibles)',
+      titleEn: 'Personal blocklist empty (Reddit / X / Tumblr reachable)',
+      detailFr: 'Le DNS ne filtre pas les chemins URL ; ajoutez les plateformes mixtes à risque dans Listes.',
+      detailEn: 'DNS cannot filter URL paths; add high-risk mixed platforms in Blocklists.',
+    });
+  }
+
+  if (findings.length === 0) {
+    findings.push({
+      id: 'all-clean',
+      severity: 'ok',
+      titleFr: 'Configuration durcie cohérente',
+      titleEn: 'Hardened configuration verified',
+      detailFr: 'IPv4/IPv6, DoH/DoT/DoQ, Tor, ECH/SVCB, SafeSearch et verrous anti-impulsion sont actifs.',
+      detailEn: 'IPv4/IPv6, DoH/DoT/DoQ, Tor, ECH/SVCB, SafeSearch, and anti-impulse locks are enabled.',
+    });
+  }
+
+  return findings;
+}
+
+export function evaluateComponents(
+  config: BlockerConfig,
+  personalDomains: string[],
+  uninstall: UninstallState
+): {
+  components: ComponentStatus[];
+  gaps: { fr: string; en: string }[];
+  counts: { ok: number; degraded: number; down: number };
+} {
+  const profile = OS_PROFILES[config.osFamily];
+  const totalBaseDomains =
+    BASE_DOH_DOMAINS.length +
+    BASE_VPN_PROXY_DOMAINS.length +
+    (config.blockNoSafeSearchEngines ? NO_SAFESEARCH_SEARCH_ENGINES.length : 0);
+  const totalSafeSearchDomains = config.safesearch
+    ? SAFESEARCH_ENTRIES.reduce((acc, e) => acc + e.domains.length, 0)
+    : 0;
+  const totalDomains = totalBaseDomains + totalSafeSearchDomains + personalDomains.length;
+
+  const detectedBrowsers = Object.values(config.browsers).filter(Boolean).length;
+  const hostsLocked =
+    config.lockHosts === 'oui' || (config.lockHosts === 'auto' && !config.dockerDetected);
+
+  const resolverRunning = !uninstall.phase1Done && !uninstall.phase3Done;
+  const nftLoaded = !uninstall.phase4Done;
+  const policiesInPlace = !uninstall.phase3Done;
+  const initramfsInstalled = profile.initramfs !== 'none' && !uninstall.phase4Done;
+  const timersArmed = !uninstall.phase1Done && !uninstall.phase3Done;
+  const auditInstalled = !uninstall.phase4Done;
+
+  const gaps: { fr: string; en: string }[] = [];
+  const components: ComponentStatus[] = [];
+
+  if (!resolverRunning) {
+    components.push({
+      id: '1',
+      labelFr: '1. Résolveur DNS local',
+      labelEn: '1. Local DNS resolver',
+      state: 'down',
+      summaryFr: 'ARRÊTÉ',
+      summaryEn: 'STOPPED',
+      detailFr: 'dnsmasq arrêté sur 127.0.0.1:53',
+      detailEn: 'dnsmasq stopped on 127.0.0.1:53',
+      recoveredBy: '6, 7',
+    });
+    gaps.push({
+      fr: 'Le résolveur est arrêté : plus aucun filtrage DNS.',
+      en: 'The resolver is stopped: no DNS filtering at all.',
+    });
+  } else {
+    components.push({
+      id: '1',
+      labelFr: '1. Résolveur DNS local',
+      labelEn: '1. Local DNS resolver',
+      state: config.enabledSourceIds.length === 0 ? 'degraded' : 'ok',
+      summaryFr: config.enabledSourceIds.length === 0 ? 'sources distantes vides' : 'actif, filtre',
+      summaryEn: config.enabledSourceIds.length === 0 ? 'no remote lists' : 'running, filtering',
+      detailFr: `${totalDomains} règles locales + ${config.enabledSourceIds.length} source(s) distante(s) · RR ${config.blockEchAndSvcb ? '64/65' : '65'} filtrés`,
+      detailEn: `${totalDomains} local rules + ${config.enabledSourceIds.length} remote feed(s) · RR ${config.blockEchAndSvcb ? '64/65' : '65'} filtered`,
+      recoveredBy: '6, 7',
+    });
+  }
+
+  if (nftLoaded) {
+    components.push({
+      id: '2',
+      labelFr: '2. Redirection DNS & DoH (v4+v6)',
+      labelEn: '2. DNS & DoH firewall (v4+v6)',
+      state: config.blockIpv6DnsStrict ? 'ok' : 'degraded',
+      summaryFr: config.blockIpv6DnsStrict ? 'symétrique v4+v6' : 'IPv6 permissif',
+      summaryEn: config.blockIpv6DnsStrict ? 'symmetric v4+v6' : 'IPv6 permissive',
+      detailFr: 'DoT 853, DoQ 784/8853, DoH filtrants & non filtrants (AdGuard .140, Cloudflare .2, Quad9 .10)',
+      detailEn: 'DoT 853, DoQ 784/8853, filtering & unfiltered DoH (AdGuard .140, Cloudflare .2, Quad9 .10)',
+      recoveredBy: '4, 6, 7',
+    });
+  } else {
+    components.push({
+      id: '2',
+      labelFr: '2. Redirection DNS & DoH (v4+v6)',
+      labelEn: '2. DNS & DoH firewall (v4+v6)',
+      state: 'down',
+      summaryFr: 'ABSENTE',
+      summaryEn: 'MISSING',
+      recoveredBy: '4, 6, 7',
+    });
+    gaps.push({
+      fr: 'Règles nftables absentes : le DNS peut sortir vers n’importe quel serveur.',
+      en: 'No nftables rules: DNS can reach any server.',
+    });
+  }
+
+  if (!config.blockTunnels) {
+    components.push({
+      id: '2b',
+      labelFr: '2 bis. Blocage Tor et VPN',
+      labelEn: '2b. Tor and VPN blocking',
+      state: 'degraded',
+      summaryFr: 'désactivé par configuration',
+      summaryEn: 'disabled by configuration',
+      recoveredBy: '7',
+    });
+    gaps.push({
+      fr: 'Tor et les VPN par défaut ne sont pas bloqués.',
+      en: 'Tor and default VPNs are not blocked.',
+    });
+  } else if (nftLoaded) {
+    components.push({
+      id: '2b',
+      labelFr: '2 bis. Blocage Tor et VPN',
+      labelEn: '2b. Tor and VPN blocking',
+      state: 'ok',
+      summaryFr: 'actif (v4+v6)',
+      summaryEn: 'active (v4+v6)',
+      detailFr: `Tor (dizum x2, maatuska v6), WireGuard${config.blockTailscalePort ? '+Tailscale' : ''}, OpenVPN, IPsec, L2TP, PPTP`,
+      detailEn: `Tor (dizum x2, maatuska v6), WireGuard${config.blockTailscalePort ? '+Tailscale' : ''}, OpenVPN, IPsec, L2TP, PPTP`,
+      recoveredBy: '7',
+    });
+  } else {
+    components.push({
+      id: '2b',
+      labelFr: '2 bis. Blocage Tor et VPN',
+      labelEn: '2b. Tor and VPN blocking',
+      state: 'down',
+      summaryFr: 'ABSENT',
+      summaryEn: 'MISSING',
+      recoveredBy: '7',
+    });
+  }
+
+  if (detectedBrowsers === 0) {
+    components.push({
+      id: '3',
+      labelFr: '3. Policies navigateur',
+      labelEn: '3. Browser policies',
+      state: 'degraded',
+      summaryFr: 'aucun navigateur sélectionné',
+      summaryEn: 'no browser selected',
+      recoveredBy: '5, 6, 7',
+    });
+  } else if (policiesInPlace) {
+    components.push({
+      id: '3',
+      labelFr: '3. Policies navigateur',
+      labelEn: '3. Browser policies',
+      state: 'ok',
+      summaryFr: `${detectedBrowsers}/${detectedBrowsers} durcies`,
+      summaryEn: `${detectedBrowsers}/${detectedBrowsers} hardened`,
+      detailFr:
+        Object.entries(config.browsers)
+          .filter(([, v]) => v)
+          .map(([k]) => k)
+          .join(', ') + (config.disableDevTools ? ' · DevTools OFF' : ''),
+      detailEn:
+        Object.entries(config.browsers)
+          .filter(([, v]) => v)
+          .map(([k]) => k)
+          .join(', ') + (config.disableDevTools ? ' · DevTools OFF' : ''),
+      recoveredBy: '5, 6, 7',
+    });
+  } else {
+    components.push({
+      id: '3',
+      labelFr: '3. Policies navigateur',
+      labelEn: '3. Browser policies',
+      state: 'down',
+      summaryFr: `0/${detectedBrowsers} en place`,
+      summaryEn: `0/${detectedBrowsers} in place`,
+      recoveredBy: '5, 6, 7',
+    });
+  }
+
+  if (profile.initramfs === 'none') {
+    components.push({
+      id: '4',
+      labelFr: '4. Hook initramfs',
+      labelEn: '4. Initramfs hook',
+      state: 'degraded',
+      summaryFr: 'aucun générateur',
+      summaryEn: 'no generator',
+      recoveredBy: '—',
+    });
+  } else if (initramfsInstalled) {
+    const archMissingHook = profile.family === 'arch' && !config.mkinitcpioHook;
+    components.push({
+      id: '4',
+      labelFr: '4. Hook initramfs',
+      labelEn: '4. Initramfs hook',
+      state: archMissingHook ? 'degraded' : 'ok',
+      summaryFr: archMissingHook
+        ? `${profile.initramfs} — absent de HOOKS`
+        : `${profile.initramfs} — prêt`,
+      summaryEn: archMissingHook
+        ? `${profile.initramfs} — missing from HOOKS`
+        : `${profile.initramfs} — ready`,
+      detailFr: profile.initramfsRebuild,
+      detailEn: profile.initramfsRebuild,
+      recoveredBy: '—',
+    });
+  } else {
+    components.push({
+      id: '4',
+      labelFr: '4. Hook initramfs',
+      labelEn: '4. Initramfs hook',
+      state: 'down',
+      summaryFr: 'ABSENT',
+      summaryEn: 'MISSING',
+      recoveredBy: '—',
+    });
+  }
+
+  components.push({
+    id: '5',
+    labelFr: '5. Réaction à la réinstallation',
+    labelEn: '5. Reaction to reinstallation',
+    state: !uninstall.phase3Done && !uninstall.phase1Done ? 'ok' : 'down',
+    summaryFr: !uninstall.phase3Done && !uninstall.phase1Done ? 'path unit active' : 'inactif',
+    summaryEn: !uninstall.phase3Done && !uninstall.phase1Done ? 'path unit active' : 'inactive',
+    detailFr: profile.pkgHook,
+    detailEn: profile.pkgHook,
+    recoveredBy: '7',
+  });
+
+  components.push({
+    id: '6',
+    labelFr: '6. Surveillance croisée',
+    labelEn: '6. Cross-monitoring',
+    state: resolverRunning ? 'ok' : 'down',
+    summaryFr: resolverRunning ? 'les deux services tournent' : 'arrêtés',
+    summaryEn: resolverRunning ? 'both services running' : 'stopped',
+    detailFr: `blocker-guard ↔ blocker-resolver (${config.guardInterval}s / WatchdogSec=60s)`,
+    detailEn: `blocker-guard ↔ blocker-resolver (${config.guardInterval}s / WatchdogSec=60s)`,
+    recoveredBy: 'each other, 7',
+  });
+
+  components.push({
+    id: '7',
+    labelFr: '7. Timer de self-heal',
+    labelEn: '7. Self-heal timer',
+    state: timersArmed ? 'ok' : 'down',
+    summaryFr: timersArmed ? 'armé (5 min)' : 'DÉSARMÉ',
+    summaryEn: timersArmed ? 'armed (5 min)' : 'DISARMED',
+    detailFr: uninstall.optoutFlag
+      ? 'en veille : retrait volontaire actif'
+      : 'chattr +i, policies Edge/Brave/Chrome/Firefox, nftables v4+v6',
+    detailEn: uninstall.optoutFlag
+      ? 'paused: voluntary removal active'
+      : 'chattr +i, Edge/Brave/Chrome/Firefox policies, nftables v4+v6',
+    recoveredBy: 'systemd',
+  });
+
+  components.push({
+    id: '8',
+    labelFr: '8. Journalisation auditd',
+    labelEn: '8. auditd logging',
+    state: auditInstalled ? 'ok' : 'degraded',
+    summaryFr: auditInstalled ? '19 watches configurés' : 'retiré',
+    summaryEn: auditInstalled ? '19 watches configured' : 'removed',
+    detailFr: '/etc/audit/rules.d/blocker-adulte.rules (inclut unlock-request)',
+    detailEn: '/etc/audit/rules.d/blocker-adulte.rules (includes unlock-request)',
+    recoveredBy: '—',
+  });
+
+  for (const f of evaluateHardeningAudit(config, personalDomains)) {
+    if (f.severity !== 'ok') {
+      gaps.push({ fr: `${f.titleFr} — ${f.detailFr}`, en: `${f.titleEn} — ${f.detailEn}` });
+    }
+  }
+  if (!hostsLocked) {
+    gaps.push({
+      fr: '/etc/hosts non verrouillé (chattr +i ignoré).',
+      en: '/etc/hosts unlocked (chattr +i skipped).',
+    });
+  }
+
+  const counts = components.reduce(
+    (acc, c) => {
+      acc[c.state] += 1;
+      return acc;
+    },
+    { ok: 0, degraded: 0, down: 0 }
+  );
+
+  return { components, gaps, counts };
+}

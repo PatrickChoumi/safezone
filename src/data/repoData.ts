@@ -1,0 +1,672 @@
+import type {
+  BlockerConfig,
+  BlocklistSource,
+  Lang,
+  OsFamily,
+  OsProfile,
+  RiskPlatformPreset,
+  SafeSearchEntry,
+  StrictnessProfile,
+  UninstallState,
+} from '../types';
+
+export function m(lang: Lang, fr: string, en: string): string {
+  return lang === 'en' ? en : fr;
+}
+
+export const BLOCKLIST_SOURCES: BlocklistSource[] = [
+  {
+    id: 'stevenblack-porn',
+    name: 'StevenBlack porn-only',
+    url: 'https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/porn-only/hosts',
+    format: 'hosts',
+    descriptionFr: 'Base historique des domaines adultes dédiés (format hosts).',
+    descriptionEn: 'Established baseline of dedicated adult domains (hosts format).',
+    enabledByDefault: true,
+  },
+  {
+    id: 'hagezi-nsfw',
+    name: 'HaGeZi NSFW',
+    url: 'https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/nsfw.txt',
+    format: 'adblock',
+    descriptionFr: 'Liste adulte moderne à fort taux de couverture et faibles faux positifs.',
+    descriptionEn: 'Modern high-coverage adult list with low false positives.',
+    enabledByDefault: true,
+  },
+  {
+    id: 'oisd-nsfw',
+    name: 'OISD NSFW (domainswild2)',
+    url: 'https://nsfw.oisd.nl/domainswild2',
+    format: 'domainswild2',
+    descriptionFr: 'Liste agrégée maintenue quotidiennement avec déduplication de sous-domaines.',
+    descriptionEn: 'Daily-maintained aggregated list with subdomain deduplication.',
+    enabledByDefault: true,
+  },
+  {
+    id: 'hagezi-bypass',
+    name: 'HaGeZi DoH/VPN/Proxy Bypass',
+    url: 'https://raw.githubusercontent.com/hagezi/dns-blocklists/main/dnsmasq/doh-vpn-proxy-bypass.txt',
+    format: 'dnsmasq',
+    descriptionFr: 'Ferme les résolveurs DoH, proxys web et domaines VPN grand public.',
+    descriptionEn: 'Blocks public DoH resolvers, web proxies, and consumer VPN domains.',
+    enabledByDefault: true,
+  },
+];
+
+export const NO_SAFESEARCH_SEARCH_ENGINES = [
+  'yandex.com',
+  'yandex.ru',
+  'search.brave.com',
+];
+
+export const RISK_PLATFORM_PRESETS: RiskPlatformPreset[] = [
+  {
+    id: 'reddit',
+    label: 'Reddit',
+    domains: ['reddit.com', 'redd.it', 'redditmedia.com', 'redditstatic.com'],
+    noteFr: 'Plateforme contenant de nombreux contenus NSFW non filtrables par chemin URL.',
+    noteEn: 'Platform hosting extensive NSFW content not filterable by URL path.',
+  },
+  {
+    id: 'x',
+    label: 'X / Twitter',
+    domains: ['x.com', 'twitter.com', 't.co', 'twimg.com'],
+    noteFr: 'Contenu adulte accessible sans compte vérifié sur des sous-domaines partagés.',
+    noteEn: 'Adult content served over shared domains not separable by DNS.',
+  },
+  {
+    id: 'tumblr',
+    label: 'Tumblr',
+    domains: ['tumblr.com'],
+    noteFr: 'Blogs mixtes avec contournement courant via liens externes.',
+    noteEn: 'Mixed-content blogs with frequent adult spillover.',
+  },
+  {
+    id: 'telegram',
+    label: 'Telegram Web',
+    domains: ['web.telegram.org', 't.me'],
+    noteFr: 'Canaux publics accessibles dans le navigateur sans blocage DNS possible par canal.',
+    noteEn: 'Public channels reachable in browser; per-channel DNS filtering impossible.',
+  },
+  {
+    id: 'deviantart-pixiv',
+    label: 'DeviantArt / Pixiv',
+    domains: ['deviantart.com', 'pixiv.net'],
+    noteFr: 'Galeries d’illustrations avec contenu explicite.',
+    noteEn: 'Illustration galleries hosting explicit content.',
+  },
+  {
+    id: 'discord',
+    label: 'Discord',
+    domains: ['discord.com', 'discord.gg', 'discordapp.com'],
+    noteFr: 'Serveurs communautaires non filtrables par salon via DNS.',
+    noteEn: 'Community servers not filterable per channel via DNS.',
+  },
+];
+
+export const DEFAULT_CONFIG: BlockerConfig = {
+  lang: 'auto',
+  profile: 'strict',
+  upstream1: '94.140.14.15',
+  upstream2: '94.140.15.16',
+  guardInterval: 15,
+  lockHosts: 'auto',
+  safesearch: true,
+  blockNoSafeSearchEngines: true,
+  blockTunnels: true,
+  blockTailscalePort: false,
+  blockIpv6DnsStrict: true,
+  blockEchAndSvcb: true,
+  disableDevTools: false,
+  blockGuestAndProfiles: true,
+  mkinitcpioHook: false,
+  enabledSourceIds: BLOCKLIST_SOURCES.map((s) => s.id),
+  customListUrls: [],
+  osFamily: 'debian',
+  browsers: {
+    firefox: true,
+    chrome: true,
+    chromium: true,
+    brave: true,
+    edge: true,
+  },
+  includeSnapFlatpakPaths: true,
+  listsLastUpdatedDaysAgo: 0,
+  dockerDetected: false,
+  coolingOffHours: 72,
+  partnerPasswordHash: '',
+};
+
+export function applyStrictnessProfile(
+  current: BlockerConfig,
+  profile: StrictnessProfile
+): BlockerConfig {
+  if (profile === 'standard') {
+    return {
+      ...current,
+      profile,
+      safesearch: true,
+      blockNoSafeSearchEngines: false,
+      blockTunnels: true,
+      blockTailscalePort: false,
+      blockIpv6DnsStrict: true,
+      blockEchAndSvcb: true,
+      disableDevTools: false,
+      blockGuestAndProfiles: true,
+      coolingOffHours: 0,
+    };
+  }
+  if (profile === 'strict') {
+    return {
+      ...current,
+      profile,
+      safesearch: true,
+      blockNoSafeSearchEngines: true,
+      blockTunnels: true,
+      blockTailscalePort: false,
+      blockIpv6DnsStrict: true,
+      blockEchAndSvcb: true,
+      disableDevTools: false,
+      blockGuestAndProfiles: true,
+      includeSnapFlatpakPaths: true,
+      enabledSourceIds: BLOCKLIST_SOURCES.map((s) => s.id),
+      coolingOffHours: current.coolingOffHours > 0 ? current.coolingOffHours : 72,
+    };
+  }
+  // maximum
+  return {
+    ...current,
+    profile,
+    upstream1: '185.228.168.168',
+    upstream2: '185.228.169.168',
+    safesearch: true,
+    blockNoSafeSearchEngines: true,
+    blockTunnels: true,
+    blockTailscalePort: true,
+    blockIpv6DnsStrict: true,
+    blockEchAndSvcb: true,
+    disableDevTools: true,
+    blockGuestAndProfiles: true,
+    includeSnapFlatpakPaths: true,
+    enabledSourceIds: BLOCKLIST_SOURCES.map((s) => s.id),
+    coolingOffHours: 168,
+  };
+}
+
+export const INITIAL_UNINSTALL_STATE: UninstallState = {
+  optoutFlag: false,
+  optoutTimestamp: null,
+  unlockRequestedAt: null,
+  partnerVerified: false,
+  phase1Done: false,
+  phase2Done: false,
+  phase3Done: false,
+  phase4Done: false,
+  tokens: {},
+};
+
+// Base DoH resolvers from 00-base.conf + expanded coverage
+export const BASE_DOH_DOMAINS: string[] = [
+  'dns.google',
+  'dns.google.com',
+  'cloudflare-dns.com',
+  'mozilla.cloudflare-dns.com',
+  'chrome.cloudflare-dns.com',
+  'one.one.one.one',
+  'dns.quad9.net',
+  'dns10.quad9.net',
+  'dns11.quad9.net',
+  'dns.adguard.com',
+  'dns.adguard-dns.com',
+  'unfiltered.adguard-dns.com',
+  'dns.nextdns.io',
+  'doh.opendns.com',
+  'doh.cleanbrowsing.org',
+  'dns.controld.com',
+  'freedns.controld.com',
+  'doh.mullvad.net',
+  'dns.mullvad.net',
+  'base.dns.mullvad.net',
+  'dns.sb',
+  'doh.dns.sb',
+  'dns.libredns.gr',
+  'doh.libredns.gr',
+  'odoh.cloudflare-dns.com',
+  'security.cloudflare-dns.com',
+  'dns.digitale-gesellschaft.ch',
+  'dnsforge.de',
+  'doh.ffmuc.net',
+  'dns.twnic.tw',
+  'doh.360.cn',
+  'dns.alidns.com',
+  'sky.rethinkdns.com',
+  'doh.wikimedia.org',
+];
+
+export const BASE_VPN_PROXY_DOMAINS: string[] = [
+  'nordvpn.com',
+  'expressvpn.com',
+  'surfshark.com',
+  'protonvpn.com',
+  'cyberghostvpn.com',
+  'privateinternetaccess.com',
+  'windscribe.com',
+  'tunnelbear.com',
+  'hide.me',
+  'hidemyass.com',
+  'mullvad.net',
+  'ivpn.net',
+  'psiphon.ca',
+  'getlantern.org',
+  'ultrasurf.us',
+  'torproject.org',
+  'snowflake.torproject.org',
+  'hola.org',
+  'browsec.com',
+  'zenmate.com',
+  'urban-vpn.com',
+  'setupvpn.com',
+  'touchvpn.net',
+  'croxyproxy.com',
+  'proxysite.com',
+  'kproxy.com',
+  'hidester.com',
+  '4everproxy.com',
+  'blockaway.net',
+  'plainproxies.com',
+  'hideproxy.me',
+  'vpnbook.com',
+];
+
+// Hardened DoH bootstrap IPv4 & IPv6 sets (including unfiltered variants omitted in v1!)
+export const DOH_IPV4_LIST: string[] = [
+  '1.1.1.1', '1.0.0.1', '1.1.1.2', '1.0.0.2', // Cloudflare standard & malware-only
+  '8.8.8.8', '8.8.4.4', // Google
+  '9.9.9.9', '149.112.112.112', '9.9.9.10', '149.112.112.10', '9.9.9.11', '149.112.112.11', // Quad9 + unfiltered
+  '94.140.14.14', '94.140.15.15', '94.140.14.140', '94.140.14.141', // AdGuard default + non-filtering
+  '45.90.28.0/24', '45.90.30.0/24', // NextDNS
+  '76.76.2.0/24', '76.76.10.0/24', // ControlD
+  '185.228.168.9', '185.228.169.9', '185.228.168.10', '185.228.169.11', // CleanBrowsing security/adult-unfiltered
+  '208.67.222.222', '208.67.220.220', // OpenDNS standard
+  '194.242.2.2', '194.242.2.3', '194.242.2.4', '194.242.2.5', '194.242.2.9', // Mullvad DNS
+  '185.222.222.222', '45.11.45.11', // DNS.SB
+];
+
+export const DOH_IPV6_LIST: string[] = [
+  '2606:4700:4700::1111', '2606:4700:4700::1001', '2606:4700:4700::1112', '2606:4700:4700::1002', // Cloudflare
+  '2001:4860:4860::8888', '2001:4860:4860::8844', // Google
+  '2620:fe::fe', '2620:fe::9', '2620:fe::10', '2620:fe::11', // Quad9 + unfiltered
+  '2a10:50c0::ad1:ff', '2a10:50c0::ad2:ff', '2a10:50c0::1:ff', '2a10:50c0::2:ff', // AdGuard + non-filtering
+  '2a07:a8c0::/32', '2a07:a8c1::/32', // NextDNS
+  '2606:1a40::/32', // ControlD
+  '2a0d:2a00:1::', '2a0d:2a00:2::', // CleanBrowsing
+  '2620:119:35::35', '2620:119:53::53', // OpenDNS
+  '2a07:e340::2', '2a07:e340::3', // Mullvad
+  '2a09::', '2a11::', // DNS.SB
+];
+
+// Tor Directory Authorities (includes BOTH dizum IPs and previously missing maatuska IPv6!)
+export const TOR_AUTHORITIES_IPV4: { ip: string; name: string }[] = [
+  { ip: '128.31.0.39', name: 'moria1' },
+  { ip: '86.59.21.38', name: 'tor26' },
+  { ip: '45.66.33.45', name: 'dizum (current)' },
+  { ip: '194.109.206.212', name: 'dizum (historical)' },
+  { ip: '66.111.2.131', name: 'Serge (bridge authority)' },
+  { ip: '131.188.40.189', name: 'gabelmoo' },
+  { ip: '193.23.244.244', name: 'dannenberg' },
+  { ip: '171.25.193.9', name: 'maatuska' },
+  { ip: '154.35.175.225', name: 'Faravahar' },
+  { ip: '199.58.81.140', name: 'longclaw' },
+  { ip: '204.13.164.118', name: 'bastet' },
+];
+
+export const TOR_AUTHORITIES_IPV6: { ip: string; name: string }[] = [
+  { ip: '2001:858:2:2:aabb:0:563b:1526', name: 'tor26' },
+  { ip: '2001:678:558:1000::244', name: 'dannenberg' },
+  { ip: '2001:638:a000:4140::ffff:189', name: 'gabelmoo' },
+  { ip: '2001:67c:289c::9', name: 'maatuska (added)' },
+  { ip: '2a07:1c44:5800::4d', name: 'dizum (added)' },
+  { ip: '2620:13:4000:6000::1000:118', name: 'bastet' },
+];
+
+// Upstream presets
+export interface UpstreamPreset {
+  id: string;
+  name: string;
+  primary: string;
+  secondary: string;
+  noteFr: string;
+  noteEn: string;
+}
+
+export const UPSTREAM_PRESETS: UpstreamPreset[] = [
+  {
+    id: 'adguard',
+    name: 'AdGuard DNS Family',
+    primary: '94.140.14.15',
+    secondary: '94.140.15.16',
+    noteFr: 'Défaut · adulte, publicités, traqueurs + SafeSearch serveur',
+    noteEn: 'Default · adult, ads, trackers + server-side SafeSearch',
+  },
+  {
+    id: 'cleanbrowsing',
+    name: 'CleanBrowsing Family',
+    primary: '185.228.168.168',
+    secondary: '185.228.169.168',
+    noteFr: 'Très strict · bloque adulte, proxys/VPN et force SafeSearch',
+    noteEn: 'Very strict · blocks adult, proxies/VPNs, and enforces SafeSearch',
+  },
+  {
+    id: 'cloudflare',
+    name: 'Cloudflare for Families',
+    primary: '1.1.1.3',
+    secondary: '1.0.0.3',
+    noteFr: 'Adulte + malware seulement, sans blocage publicitaire',
+    noteEn: 'Adult + malware only, no ad blocking',
+  },
+  {
+    id: 'opendns',
+    name: 'OpenDNS FamilyShield',
+    primary: '208.67.222.123',
+    secondary: '208.67.220.123',
+    noteFr: 'Blocage adulte préconfiguré sans compte',
+    noteEn: 'Pre-configured adult filtering without account',
+  },
+];
+
+// Verified official DNS VIP SafeSearch entries ONLY (removed Yandex — no universal DNS VIP guarantee)
+export const SAFESEARCH_ENTRIES: SafeSearchEntry[] = [
+  {
+    engine: 'Google',
+    strictHost: 'forcesafesearch.google.com',
+    sampleIpv4: '216.239.38.120',
+    domains: [
+      'www.google.com', 'www.google.fr', 'www.google.be', 'www.google.ch', 'www.google.ca',
+      'www.google.co.uk', 'www.google.de', 'www.google.es', 'www.google.it', 'www.google.nl',
+      'www.google.pt', 'www.google.pl', 'www.google.com.br', 'www.google.com.au', 'www.google.co.in',
+      'www.google.co.jp', 'www.google.ru', 'www.google.com.mx', 'www.google.se', 'www.google.dk',
+      'www.google.no', 'www.google.fi', 'www.google.at', 'www.google.ie', 'www.google.gr',
+      'www.google.cz', 'www.google.ro', 'www.google.hu', 'www.google.com.tr', 'www.google.co.za',
+      'www.google.com.ar', 'www.google.cl', 'www.google.com.co', 'www.google.dz', 'www.google.co.ma',
+      'www.google.tn', 'www.google.sn', 'www.google.ci',
+    ],
+  },
+  {
+    engine: 'YouTube',
+    strictHost: 'restrict.youtube.com',
+    sampleIpv4: '216.239.38.120',
+    domains: [
+      'www.youtube.com',
+      'm.youtube.com',
+      'youtube.com',
+      'youtubei.googleapis.com',
+      'youtube.googleapis.com',
+      'www.youtube-nocookie.com',
+    ],
+  },
+  {
+    engine: 'Bing',
+    strictHost: 'strict.bing.com',
+    sampleIpv4: '204.79.197.220',
+    domains: ['www.bing.com', 'bing.com', 'www2.bing.com', 'www3.bing.com', 'cn.bing.com'],
+  },
+  {
+    engine: 'DuckDuckGo',
+    strictHost: 'safe.duckduckgo.com',
+    sampleIpv4: '52.142.124.215',
+    domains: [
+      'duckduckgo.com',
+      'www.duckduckgo.com',
+      'start.duckduckgo.com',
+      'html.duckduckgo.com',
+      'lite.duckduckgo.com',
+    ],
+  },
+];
+
+export const OS_PROFILES: Record<OsFamily, OsProfile> = {
+  debian: {
+    family: 'debian',
+    name: 'Debian / Ubuntu / Mint',
+    pkgMgr: 'apt',
+    initramfs: 'initramfs-tools',
+    initramfsRebuild: 'update-initramfs -u',
+    initramfsPaths: [
+      '/etc/initramfs-tools/hooks/blocker-adulte',
+      '/etc/initramfs-tools/scripts/init-bottom/blocker-adulte',
+    ],
+    pkgHook: 'dpkg triggers + systemd path unit',
+    nftPersistFile: '/etc/nftables.conf',
+    purgeCommand: 'apt purge blocker-adulte',
+    userdelCommand: 'deluser --system blocker-adulte',
+    testedStatusFr: 'Vérifié sur matériel réel (Ubuntu 26.04)',
+    testedStatusEn: 'Verified on real hardware (Ubuntu 26.04)',
+    packages: [
+      { role: 'dnsmasq', names: 'dnsmasq-base, dnsmasq' },
+      { role: 'nftables', names: 'nftables' },
+      { role: 'resolved', names: 'systemd-resolved' },
+      { role: 'auditd', names: 'auditd' },
+      { role: 'dig', names: 'bind9-dnsutils, dnsutils' },
+      { role: 'chattr', names: 'e2fsprogs' },
+    ],
+  },
+  rhel: {
+    family: 'rhel',
+    name: 'Fedora / RHEL / Rocky / Alma',
+    pkgMgr: 'dnf / yum',
+    initramfs: 'dracut',
+    initramfsRebuild: 'dracut --force --regenerate-all',
+    initramfsPaths: [
+      '/usr/lib/dracut/modules.d/99blocker-adulte/module-setup.sh',
+      '/usr/lib/dracut/modules.d/99blocker-adulte/blocker-adulte-prepivot.sh',
+    ],
+    pkgHook: 'systemd path unit (blocker-policies.path)',
+    nftPersistFile: '/etc/sysconfig/nftables.conf',
+    purgeCommand: 'dnf remove blocker-adulte',
+    userdelCommand: 'userdel blocker-adulte && sudo groupdel blocker-adulte',
+    testedStatusFr: 'Couche d’adaptation testée (test_portabilite.sh)',
+    testedStatusEn: 'Adaptation layer tested (test_portabilite.sh)',
+    packages: [
+      { role: 'dnsmasq', names: 'dnsmasq' },
+      { role: 'nftables', names: 'nftables' },
+      { role: 'resolved', names: 'systemd-resolved' },
+      { role: 'auditd', names: 'audit' },
+      { role: 'dig', names: 'bind-utils' },
+      { role: 'chattr', names: 'e2fsprogs' },
+    ],
+  },
+  arch: {
+    family: 'arch',
+    name: 'Arch / Manjaro',
+    pkgMgr: 'pacman',
+    initramfs: 'mkinitcpio',
+    initramfsRebuild: 'mkinitcpio -P',
+    initramfsPaths: [
+      '/etc/initcpio/install/blocker-adulte',
+      '/etc/initcpio/hooks/blocker-adulte',
+    ],
+    pkgHook: 'pacman hook (/etc/pacman.d/hooks/95-blocker-adulte.hook) + path unit',
+    nftPersistFile: '/etc/nftables.conf',
+    purgeCommand: 'pacman -Rns blocker-adulte',
+    userdelCommand: 'userdel blocker-adulte && sudo groupdel blocker-adulte',
+    testedStatusFr: 'Couche d’adaptation testée (test_portabilite.sh)',
+    testedStatusEn: 'Adaptation layer tested (test_portabilite.sh)',
+    packages: [
+      { role: 'dnsmasq', names: 'dnsmasq' },
+      { role: 'nftables', names: 'nftables' },
+      { role: 'resolved', names: '(bundled in systemd)' },
+      { role: 'auditd', names: 'audit' },
+      { role: 'dig', names: 'bind, bind-tools' },
+      { role: 'chattr', names: 'e2fsprogs' },
+    ],
+  },
+  suse: {
+    family: 'suse',
+    name: 'openSUSE / SLES',
+    pkgMgr: 'zypper',
+    initramfs: 'dracut',
+    initramfsRebuild: 'dracut --force --regenerate-all',
+    initramfsPaths: [
+      '/usr/lib/dracut/modules.d/99blocker-adulte/module-setup.sh',
+      '/usr/lib/dracut/modules.d/99blocker-adulte/blocker-adulte-prepivot.sh',
+    ],
+    pkgHook: 'systemd path unit (blocker-policies.path)',
+    nftPersistFile: '/etc/nftables.conf',
+    purgeCommand: 'zypper remove blocker-adulte',
+    userdelCommand: 'userdel blocker-adulte && sudo groupdel blocker-adulte',
+    testedStatusFr: 'Couche d’adaptation testée (test_portabilite.sh)',
+    testedStatusEn: 'Adaptation layer tested (test_portabilite.sh)',
+    packages: [
+      { role: 'dnsmasq', names: 'dnsmasq' },
+      { role: 'nftables', names: 'nftables' },
+      { role: 'resolved', names: 'systemd-network' },
+      { role: 'auditd', names: 'audit' },
+      { role: 'dig', names: 'bind-utils' },
+      { role: 'chattr', names: 'e2fsprogs' },
+    ],
+  },
+  alpine: {
+    family: 'alpine',
+    name: 'Alpine Linux',
+    pkgMgr: 'apk',
+    initramfs: 'none',
+    initramfsRebuild: 'true   # no initramfs generator',
+    initramfsPaths: [],
+    pkgHook: 'systemd path unit (blocker-policies.path)',
+    nftPersistFile: '/etc/nftables.conf',
+    purgeCommand: 'apk del blocker-adulte',
+    userdelCommand: 'deluser --system blocker-adulte',
+    testedStatusFr: 'Couche d’adaptation testée (test_portabilite.sh)',
+    testedStatusEn: 'Adaptation layer tested (test_portabilite.sh)',
+    packages: [
+      { role: 'dnsmasq', names: 'dnsmasq' },
+      { role: 'nftables', names: 'nftables' },
+      { role: 'resolved', names: '—' },
+      { role: 'auditd', names: 'audit' },
+      { role: 'dig', names: 'bind-tools' },
+      { role: 'chattr', names: 'e2fsprogs' },
+    ],
+  },
+};
+
+export const PERMANENT_LIMITS = [
+  {
+    fr: 'un accès root + Live USB ou un autre OS contourne physiquement tout filtre local',
+    en: 'root access + Live USB or another OS physically bypasses any local filter',
+  },
+  {
+    fr: 'l’accès direct par adresse IP échappe à tout filtrage DNS',
+    en: 'direct access by IP address escapes any DNS filtering',
+  },
+  {
+    fr: 'un endpoint DoH privé sur une IP inconnue passerait',
+    en: 'a private DoH endpoint on an unknown IP would get through',
+  },
+  {
+    fr: 'un VPN ou proxy chiffré sur le port TCP 443 est indiscernable d’un HTTPS normal',
+    en: 'an encrypted VPN or proxy on TCP port 443 is indistinguishable from normal HTTPS',
+  },
+  {
+    fr: 'Tor via des bridges obfs4 / Snowflake saisis à la main contourne les autorités publiques',
+    en: 'Tor via manually entered obfs4 / Snowflake bridges bypasses public authorities',
+  },
+  {
+    fr: 'un autre appareil (téléphone, partage 4G) est hors de portée de la machine Linux',
+    en: 'another device (phone, 4G hotspot) is out of reach of the Linux machine',
+  },
+];
+
+export const PROTECTED_FILES = [
+  '/etc/hosts',
+  '/etc/nftables/blocker-adulte.nft',
+  '/etc/nftables/blocker-adulte-tunnels.nft',
+  '/etc/dnsmasq.d/blocker-adulte.conf',
+  '/etc/systemd/resolved.conf.d/blocker-adulte.conf',
+  '/etc/NetworkManager/dispatcher.d/90-blocker-adulte',
+  '/etc/firefox/policies/policies.json',
+  '/etc/opt/chrome/policies/managed/blocker-adulte.json',
+  '/etc/chromium/policies/managed/blocker-adulte.json',
+  '/etc/opt/chromium/policies/managed/blocker-adulte.json',
+  '/etc/brave/policies/managed/blocker-adulte.json',
+  '/etc/opt/edge/policies/managed/blocker-adulte.json',
+];
+
+const DOMAIN_REGEX =
+  /^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)+$/;
+
+export function sanitizeDomain(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/\/.*$/, '')
+    .replace(/^www\./, '');
+}
+
+export function isValidDomain(domain: string): boolean {
+  return DOMAIN_REGEX.test(domain);
+}
+
+const IP_REGEX = /^([0-9]{1,3}\.){3}[0-9]{1,3}$|^[0-9a-fA-F:]+$/;
+
+export function isValidIpAddress(addr: string): boolean {
+  const trimmed = addr.trim();
+  if (!IP_REGEX.test(trimmed)) return false;
+  if (trimmed.includes('.')) {
+    return trimmed.split('.').every((part) => {
+      const n = Number(part);
+      return Number.isInteger(n) && n >= 0 && n <= 255;
+    });
+  }
+  return true;
+}
+
+export function isValidHttpsUrl(url: string): boolean {
+  try {
+    const u = new URL(url.trim());
+    return u.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+export function domainMatchesRule(query: string, ruleDomain: string): boolean {
+  const q = query.trim().toLowerCase();
+  const r = ruleDomain.trim().toLowerCase();
+  return q === r || q.endsWith(`.${r}`);
+}
+
+export function generateToken(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const array = new Uint8Array(6);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    crypto.getRandomValues(array);
+  } else {
+    for (let i = 0; i < 6; i++) array[i] = Math.floor(Math.random() * 256);
+  }
+  let out = '';
+  for (let i = 0; i < 6; i++) {
+    out += chars[array[i] % chars.length];
+  }
+  return out;
+}
+
+export async function sha256Hex(text: string): Promise<string> {
+  const enc = new TextEncoder().encode(text);
+  const digest = await crypto.subtle.digest('SHA-256', enc);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export function downloadTextFile(filename: string, content: string, mime = 'text/plain;charset=utf-8'): void {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}

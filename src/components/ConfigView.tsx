@@ -1,0 +1,501 @@
+import { useState } from 'react';
+import { Lock } from 'lucide-react';
+import type { BlockerConfig, Lang, OsFamily, StrictnessProfile } from '../types';
+import {
+  OS_PROFILES,
+  SAFESEARCH_ENTRIES,
+  UPSTREAM_PRESETS,
+  applyStrictnessProfile,
+  isValidIpAddress,
+  m,
+  sha256Hex,
+} from '../data/repoData';
+import {
+  buildBlockerConf,
+  buildSafeSearchConf,
+  buildUpstreamConf,
+} from '../data/generators';
+import { CopyButton } from './CopyButton';
+
+interface ConfigViewProps {
+  lang: Lang;
+  config: BlockerConfig;
+  onChange: (next: BlockerConfig) => void;
+}
+
+export function ConfigView({ lang, config, onChange }: ConfigViewProps) {
+  const [previewTab, setPreviewTab] = useState<'blocker' | 'upstream' | 'safesearch'>('blocker');
+  const [partnerPw, setPartnerPw] = useState('');
+  const [hashFeedback, setHashFeedback] = useState('');
+  const profile = OS_PROFILES[config.osFamily];
+
+  const upstream1Valid = isValidIpAddress(config.upstream1);
+  const upstream2Valid = !config.upstream2.trim() || isValidIpAddress(config.upstream2);
+
+  const previewText =
+    previewTab === 'blocker'
+      ? buildBlockerConf(config)
+      : previewTab === 'upstream'
+      ? buildUpstreamConf(config)
+      : buildSafeSearchConf(config.safesearch);
+
+  const update = (patch: Partial<BlockerConfig>) => {
+    onChange({ ...config, ...patch });
+  };
+
+  const handleSetPartnerPassphrase = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (partnerPw.trim().length < 8) {
+      setHashFeedback(
+        m(lang, 'Minimum 8 caractères requis.', 'Minimum 8 characters required.')
+      );
+      return;
+    }
+    const digest = await sha256Hex(partnerPw);
+    update({ partnerPasswordHash: digest });
+    setPartnerPw('');
+    setHashFeedback(
+      m(
+        lang,
+        'Empreinte SHA-256 enregistrée (le mot de passe en clair n’est jamais stocké).',
+        'SHA-256 digest saved (plaintext passphrase is never stored).'
+      )
+    );
+  };
+
+  const profiles: { id: StrictnessProfile; labelFr: string; labelEn: string; descFr: string; descEn: string }[] = [
+    {
+      id: 'standard',
+      labelFr: 'Standard',
+      labelEn: 'Standard',
+      descFr: 'IPv6 strict, ECH coupé, DoH/Tor bloqués, retrait sans délai.',
+      descEn: 'Strict IPv6, ECH off, DoH/Tor blocked, no cooling-off delay.',
+    },
+    {
+      id: 'strict',
+      labelFr: 'Strict (Recommandé)',
+      labelEn: 'Strict (Recommended)',
+      descFr: 'Ajoute blocage Yandex/Brave Search, toutes listes NSFW + délai 72 h.',
+      descEn: 'Adds Yandex/Brave Search block, all NSFW feeds + 72 h delay.',
+    },
+    {
+      id: 'maximum',
+      labelFr: 'Maximum sans VPN',
+      labelEn: 'Maximum (no VPN)',
+      descFr: 'CleanBrowsing Family, Tailscale bloqué, DevTools OFF, délai 7 jours.',
+      descEn: 'CleanBrowsing Family, Tailscale blocked, DevTools OFF, 7-day delay.',
+    },
+  ];
+
+  return (
+    <div className="space-y-6">
+      {/* Strictness profile bar */}
+      <section className="rounded-lg border border-slate-200 bg-white p-5">
+        <h2 className="text-base font-semibold text-slate-900">
+          {m(lang, 'Profil de rigueur', 'Strictness profile')}
+        </h2>
+        <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
+          {profiles.map((p) => {
+            const active = config.profile === p.id;
+            return (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => onChange(applyStrictnessProfile(config, p.id))}
+                className={`rounded-md border p-3.5 text-left transition-colors cursor-pointer ${
+                  active
+                    ? 'border-slate-900 bg-slate-900 text-white'
+                    : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
+                }`}
+              >
+                <div className="text-sm font-semibold">{m(lang, p.labelFr, p.labelEn)}</div>
+                <p className={`mt-1 text-xs ${active ? 'text-slate-300' : 'text-slate-500'}`}>
+                  {m(lang, p.descFr, p.descEn)}
+                </p>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
+        <div className="space-y-6 lg:col-span-7">
+          {/* Upstream filtering resolvers */}
+          <section className="rounded-lg border border-slate-200 bg-white p-5">
+            <h2 className="text-base font-semibold text-slate-900">
+              {m(lang, 'Résolveurs amont filtrants', 'Upstream filtering resolvers')}
+            </h2>
+
+            <div className="mt-4 flex flex-wrap gap-2">
+              {UPSTREAM_PRESETS.map((preset) => {
+                const active =
+                  config.upstream1 === preset.primary && config.upstream2 === preset.secondary;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() =>
+                      update({ upstream1: preset.primary, upstream2: preset.secondary })
+                    }
+                    className={`rounded-md border px-3 py-1.5 text-left text-xs transition-colors cursor-pointer ${
+                      active
+                        ? 'border-slate-900 bg-slate-900 text-white'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="font-medium whitespace-nowrap">{preset.name}</div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label className="block text-xs font-medium text-slate-700">BLOCKER_UPSTREAM_1</label>
+                <input
+                  type="text"
+                  value={config.upstream1}
+                  onChange={(e) => update({ upstream1: e.target.value })}
+                  className={`mt-1 w-full rounded-md border px-3 py-2 font-mono text-sm focus:outline-none ${
+                    upstream1Valid ? 'border-slate-300 focus:border-slate-900' : 'border-red-400 bg-red-50/40'
+                  }`}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700">BLOCKER_UPSTREAM_2</label>
+                <input
+                  type="text"
+                  value={config.upstream2}
+                  onChange={(e) => update({ upstream2: e.target.value })}
+                  className={`mt-1 w-full rounded-md border px-3 py-2 font-mono text-sm focus:outline-none ${
+                    upstream2Valid ? 'border-slate-300 focus:border-slate-900' : 'border-red-400 bg-red-50/40'
+                  }`}
+                />
+              </div>
+            </div>
+          </section>
+
+          {/* Network & browser hardening controls */}
+          <section className="rounded-lg border border-slate-200 bg-white p-5">
+            <h2 className="text-base font-semibold text-slate-900">
+              {m(lang, 'Durcissement réseau et navigateurs', 'Network & browser hardening')}
+            </h2>
+
+            <div className="mt-3 divide-y divide-slate-100">
+              {[
+                {
+                  checked: config.blockIpv6DnsStrict,
+                  onChange: (v: boolean) => update({ blockIpv6DnsStrict: v }),
+                  titleFr: 'Blocage strict DNS IPv6 & ports alternatifs v6',
+                  titleEn: 'Strict IPv6 DNS & alt-port drop',
+                  descFr: 'Force toute résolution via 127.0.0.1:53 et couvre IPv6 output/forward.',
+                  descEn: 'Forces all DNS through 127.0.0.1:53 and mirrors IPv6 output/forward rules.',
+                },
+                {
+                  checked: config.blockEchAndSvcb,
+                  onChange: (v: boolean) => update({ blockEchAndSvcb: v }),
+                  titleFr: 'Supprimer ECH / SVCB / HTTPS (RR types 64 & 65)',
+                  titleEn: 'Suppress ECH / SVCB / HTTPS (RR types 64 & 65)',
+                  descFr: 'Empêche la découverte automatique de DoH et l’Encrypted Client Hello.',
+                  descEn: 'Prevents automatic DoH discovery and Encrypted Client Hello hints.',
+                },
+                {
+                  checked: config.safesearch,
+                  onChange: (v: boolean) => update({ safesearch: v }),
+                  titleFr: 'SafeSearch forcé (VIP officiels uniquement)',
+                  titleEn: 'Enforced SafeSearch (verified DNS VIPs only)',
+                  descFr: `Google, YouTube, Bing (incl. www2/www3), DuckDuckGo · ${SAFESEARCH_ENTRIES.reduce((a, e) => a + e.domains.length, 0)} domaines.`,
+                  descEn: `Google, YouTube, Bing (incl. www2/www3), DuckDuckGo · ${SAFESEARCH_ENTRIES.reduce((a, e) => a + e.domains.length, 0)} domains.`,
+                },
+                {
+                  checked: config.blockNoSafeSearchEngines,
+                  onChange: (v: boolean) => update({ blockNoSafeSearchEngines: v }),
+                  titleFr: 'Bloquer Yandex et Brave Search',
+                  titleEn: 'Block Yandex & Brave Search',
+                  descFr: 'Aucun VIP DNS SafeSearch universel garanti : les bloquer évite un contournement facile.',
+                  descEn: 'No guaranteed universal DNS SafeSearch VIP; blocking prevents easy bypass.',
+                },
+                {
+                  checked: config.blockTunnels,
+                  onChange: (v: boolean) => update({ blockTunnels: v }),
+                  titleFr: 'Blocage Tor (v4+v6) et VPN par défaut',
+                  titleEn: 'Block Tor (v4+v6) & default VPN ports',
+                  descFr: 'Couvre dizum (x2), maatuska v6, WireGuard, OpenVPN, IPsec, L2TP, PPTP, proxys.',
+                  descEn: 'Covers dizum (x2), maatuska v6, WireGuard, OpenVPN, IPsec, L2TP, PPTP, proxies.',
+                },
+                {
+                  checked: config.blockTailscalePort,
+                  onChange: (v: boolean) => update({ blockTailscalePort: v }),
+                  titleFr: 'Bloquer Tailscale / UDP 41641',
+                  titleEn: 'Block Tailscale / UDP 41641',
+                  descFr: 'Option stricte si aucun réseau maillé légitime n’est requis.',
+                  descEn: 'Strict option when no legitimate mesh VPN is needed.',
+                },
+                {
+                  checked: config.blockGuestAndProfiles,
+                  onChange: (v: boolean) => update({ blockGuestAndProfiles: v }),
+                  titleFr: 'Désactiver mode Invité, ajout de profil et Sync Firefox',
+                  titleEn: 'Disable Guest mode, adding profiles & Firefox Sync',
+                  descFr: 'Empêche de contourner les extensions/préférences via un second profil vierge.',
+                  descEn: 'Prevents bypassing restrictions with a fresh secondary profile.',
+                },
+                {
+                  checked: config.disableDevTools,
+                  onChange: (v: boolean) => update({ disableDevTools: v }),
+                  titleFr: 'Désactiver les DevTools navigateur',
+                  titleEn: 'Disable browser DevTools',
+                  descFr: 'À activer seulement si vous ne développez pas sur cette machine.',
+                  descEn: 'Enable only if you do not do web development on this machine.',
+                },
+              ].map((row) => (
+                <label
+                  key={row.titleEn}
+                  className="flex items-start justify-between gap-4 py-3 cursor-pointer"
+                >
+                  <div>
+                    <div className="text-sm font-medium text-slate-900">
+                      {m(lang, row.titleFr, row.titleEn)}
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      {m(lang, row.descFr, row.descEn)}
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={row.checked}
+                    onChange={(e) => row.onChange(e.target.checked)}
+                    className="mt-1 h-4 w-4 accent-slate-900 shrink-0"
+                  />
+                </label>
+              ))}
+
+              <div className="flex items-center justify-between gap-4 py-3">
+                <div>
+                  <div className="text-sm font-medium text-slate-900">
+                    {m(lang, 'Verrouillage de /etc/hosts', 'Lock /etc/hosts (chattr +i)')}
+                  </div>
+                  <div className="text-xs text-slate-500">
+                    {m(lang, 'auto évite de casser Docker, podman ou cloud-init.', 'auto skips locking if Docker, podman, or cloud-init is present.')}
+                  </div>
+                </div>
+                <select
+                  value={config.lockHosts}
+                  onChange={(e) => update({ lockHosts: e.target.value as BlockerConfig['lockHosts'] })}
+                  className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                >
+                  <option value="auto">auto</option>
+                  <option value="oui">oui</option>
+                  <option value="non">non</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="mt-4 border-t border-slate-100 pt-4">
+              <div className="text-xs font-semibold text-slate-700">
+                {m(lang, 'Navigateurs couverts (inclut Edge)', 'Managed browsers (includes Edge)')}
+              </div>
+              <div className="mt-2.5 flex flex-wrap gap-4">
+                {(['firefox', 'chrome', 'chromium', 'brave', 'edge'] as const).map((b) => (
+                  <label key={b} className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={config.browsers[b]}
+                      onChange={(e) =>
+                        update({ browsers: { ...config.browsers, [b]: e.target.checked } })
+                      }
+                      className="h-3.5 w-3.5 accent-slate-900"
+                    />
+                    <span className="capitalize">{b}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          </section>
+
+          {/* Anti-impulse lock: cooling-off + SHA-256 partner passphrase */}
+          <section className="rounded-lg border border-slate-200 bg-white p-5">
+            <div className="flex items-center gap-2">
+              <Lock className="h-4 w-4 text-slate-700" />
+              <h2 className="text-base font-semibold text-slate-900">
+                {m(lang, 'Verrous anti-impulsion au retrait', 'Anti-impulse removal locks')}
+              </h2>
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
+              <div>
+                <div className="text-sm font-medium text-slate-900">
+                  {m(lang, 'Délai de réflexion (cooling-off)', 'Cooling-off delay')}
+                </div>
+                <div className="text-xs text-slate-500">
+                  {m(
+                    lang,
+                    'Enregistre l’horodatage dans /var/lib/blocker-adulte/unlock-request avant toute phase.',
+                    'Records timestamp in /var/lib/blocker-adulte/unlock-request before allowing any phase.'
+                  )}
+                </div>
+              </div>
+              <select
+                value={config.coolingOffHours}
+                onChange={(e) =>
+                  update({ coolingOffHours: Number(e.target.value) as BlockerConfig['coolingOffHours'] })
+                }
+                className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+              >
+                <option value={0}>{m(lang, 'Aucun (0 h)', 'None (0 h)')}</option>
+                <option value={24}>24 h</option>
+                <option value={72}>72 h</option>
+                <option value={168}>{m(lang, '7 jours (168 h)', '7 days (168 h)')}</option>
+              </select>
+            </div>
+
+            <div className="mt-4">
+              <div className="text-sm font-medium text-slate-900">
+                {m(lang, 'Mot de passe tiers (empreinte SHA-256 uniquement)', 'Partner passphrase (SHA-256 digest only)')}
+              </div>
+              <p className="mt-0.5 text-xs text-slate-500">
+                {m(
+                  lang,
+                  'Haché localement dans votre navigateur. Confiez la phrase à une personne de confiance.',
+                  'Hashed locally in your browser. Give the passphrase to a trusted person.'
+                )}
+              </p>
+
+              <form onSubmit={handleSetPartnerPassphrase} className="mt-3 flex flex-col gap-2 sm:flex-row">
+                <input
+                  type="password"
+                  value={partnerPw}
+                  onChange={(e) => setPartnerPw(e.target.value)}
+                  placeholder={m(lang, 'Phrase secrète (min. 8 car.)', 'Passphrase (min 8 chars)')}
+                  className="flex-1 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  className="rounded-md bg-slate-900 px-3 py-2 text-xs font-medium text-white hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {m(lang, 'Générer SHA-256', 'Set SHA-256 lock')}
+                </button>
+                {config.partnerPasswordHash && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      update({ partnerPasswordHash: '' });
+                      setHashFeedback(m(lang, 'Verrou tiers retiré.', 'Partner lock cleared.'));
+                    }}
+                    className="rounded-md border border-red-200 px-3 py-2 text-xs font-medium text-red-700 hover:bg-red-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {m(lang, 'Effacer', 'Clear')}
+                  </button>
+                )}
+              </form>
+              {config.partnerPasswordHash && (
+                <div className="mt-2 truncate font-mono text-[11px] text-emerald-700">
+                  SHA-256: {config.partnerPasswordHash}
+                </div>
+              )}
+              {hashFeedback && <p className="mt-1.5 text-xs text-slate-600">{hashFeedback}</p>}
+            </div>
+          </section>
+
+          {/* OS Adaptation Layer */}
+          <section className="rounded-lg border border-slate-200 bg-white p-5">
+            <h2 className="text-base font-semibold text-slate-900">
+              {m(lang, 'Distribution Linux cible (lib/blocker-os.sh)', 'Target Linux distribution (lib/blocker-os.sh)')}
+            </h2>
+
+            <div className="mt-4 flex flex-wrap gap-1.5 rounded-md bg-slate-100 p-1">
+              {(Object.keys(OS_PROFILES) as OsFamily[]).map((fam) => (
+                <button
+                  key={fam}
+                  type="button"
+                  onClick={() => update({ osFamily: fam })}
+                  className={`rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    config.osFamily === fam ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {OS_PROFILES[fam].name.split(' / ')[0]}
+                </button>
+              ))}
+            </div>
+
+            {config.osFamily === 'arch' && (
+              <div className="mt-4 flex items-center justify-between gap-4 rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                <div>
+                  <div className="font-semibold">BLOCKER_MKINITCPIO_HOOK</div>
+                  <div className="mt-0.5 text-amber-800">
+                    {m(lang, 'Active le hook dans /etc/mkinitcpio.conf avec sauvegarde.', 'Adds hook to /etc/mkinitcpio.conf with backup.')}
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={config.mkinitcpioHook}
+                  onChange={(e) => update({ mkinitcpioHook: e.target.checked })}
+                  className="h-4 w-4 accent-slate-900 shrink-0 cursor-pointer"
+                />
+              </div>
+            )}
+
+            <div className="mt-4 grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
+              <div className="rounded-md border border-slate-100 bg-slate-50 p-3">
+                <div className="text-slate-500">{m(lang, 'Gestionnaire', 'Package manager')}</div>
+                <div className="mt-0.5 font-mono font-medium text-slate-900">{profile.pkgMgr}</div>
+              </div>
+              <div className="rounded-md border border-slate-100 bg-slate-50 p-3">
+                <div className="text-slate-500">Initramfs</div>
+                <div className="mt-0.5 font-mono font-medium text-slate-900">{profile.initramfs}</div>
+              </div>
+              <div className="rounded-md border border-slate-100 bg-slate-50 p-3">
+                <div className="text-slate-500">{m(lang, 'Fichier nftables', 'nftables persist file')}</div>
+                <div className="mt-0.5 font-mono font-medium text-slate-900">{profile.nftPersistFile}</div>
+              </div>
+              <div className="rounded-md border border-slate-100 bg-slate-50 p-3">
+                <div className="text-slate-500">{m(lang, 'Statut de test', 'Verification')}</div>
+                <div className="mt-0.5 font-medium text-slate-900">
+                  {m(lang, profile.testedStatusFr, profile.testedStatusEn)}
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        {/* Live config preview */}
+        <section className="rounded-lg border border-slate-200 bg-white lg:col-span-5 lg:sticky lg:top-20">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
+            <div className="flex items-center gap-1 rounded-md bg-slate-100 p-1">
+              <button
+                type="button"
+                onClick={() => setPreviewTab('blocker')}
+                className={`rounded px-2.5 py-1 text-xs font-medium cursor-pointer ${
+                  previewTab === 'blocker' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                blocker.conf
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewTab('upstream')}
+                className={`rounded px-2.5 py-1 text-xs font-medium cursor-pointer ${
+                  previewTab === 'upstream' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                01-upstream
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewTab('safesearch')}
+                className={`rounded px-2.5 py-1 text-xs font-medium cursor-pointer ${
+                  previewTab === 'safesearch' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                05-safesearch
+              </button>
+            </div>
+            <CopyButton text={previewText} lang={lang} />
+          </div>
+          <pre className="max-h-[580px] overflow-auto p-4 font-mono text-xs leading-relaxed text-slate-800">
+            {previewText}
+          </pre>
+        </section>
+      </div>
+    </div>
+  );
+}
