@@ -59,6 +59,7 @@ jobs:
         run: |
           sudo useradd --system --no-create-home --shell /usr/sbin/nologin blocker-adulte || true
           sudo nft -c -f /tmp/safezone-ci/blocker-adulte.nft
+          sudo nft -c -f /tmp/safezone-ci/blocker-adulte-boot.nft
           sudo nft -c -f /tmp/safezone-ci/blocker-adulte-tunnels.nft
 
       - name: Real dnsmasq config check (dnsmasq --test)

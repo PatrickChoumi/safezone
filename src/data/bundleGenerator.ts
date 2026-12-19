@@ -9,6 +9,7 @@ import {
   buildE2GuardianBannedUrls,
   buildFirefoxPolicy,
   buildNetworkManagerDispatcher,
+  buildNftablesBoot,
   buildNftablesMain,
   buildNftablesTunnels,
   buildPersonalBlocklistConf,
@@ -139,7 +140,21 @@ convert_to_dnsmasq() {
     local fmt="$1" infile="$2"
     case "\${fmt}" in
         dnsmasq)
-            grep -E '^address=/[a-zA-Z0-9.-]+/#' "\${infile}" || true
+            awk '
+                {
+                    line = $0
+                    sub(/\\r$/, "", line)
+                    sub(/[[:space:]]*$/, "", line)
+                    if (line ~ /^(address|local)=\\/[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\\.[a-zA-Z][a-zA-Z]+\\/(#|0\\.0\\.0\\.0)?$/) {
+                        sub(/^(address|local)=\\//, "", line)
+                        sub(/\\/.*$/, "", line)
+                        d = tolower(line)
+                        if (!index(d, "..") && d !~ /-\\./ && d !~ /\\.-/) {
+                            print "address=/" d "/#"
+                        }
+                    }
+                }
+            ' "\${infile}"
             ;;
         hosts)
             awk '
@@ -149,7 +164,7 @@ convert_to_dnsmasq() {
                         sub(/\\r$/, "", d)
                         if (d ~ /^#/) break
                         if (d == "localhost" || d == "broadcasthost" || d ~ /^0\\.0\\.0\\.0/ || d ~ /^127\\./) continue
-                        if (d ~ /^[a-zA-Z0-9]([a-zA-Z0-9-]*\\.)+[a-zA-Z][a-zA-Z]+$/) {
+                        if (d ~ /^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*\\.[a-zA-Z][a-zA-Z]+$/) {
                             print "address=/" tolower(d) "/#"
                         }
                     }
@@ -177,6 +192,11 @@ PARSED="\${WORK}/parsed.txt"
 : > "\${PARSED}"
 
 while IFS='|' read -r fmt url; do
+    fmt="\${fmt%$'\\r'}"
+    url="\${url%$'\\r'}"
+    fmt="\${fmt#\"\${fmt%%[![:space:]]*}\"}"
+    url="\${url#\"\${url%%[![:space:]]*}\"}"
+    url="\${url%\"\${url##*[![:space:]]}\"}"
     [[ -n "\${url:-}" ]] || continue
     [[ "\${url}" == https://* ]] || continue
     echo "[list-update] Fetching \${url} (\${fmt})..."
@@ -192,19 +212,31 @@ COUNT="$(wc -l < "\${OUT}" | tr -d ' ')"
 
 if [[ "\${COUNT}" -lt 500 ]]; then
     echo "[list-update] ERROR: combined list only has \${COUNT} rules (<500). Keeping existing list." >&2
+    logger -t blocker-adulte "WARN: list-update rejected (\${COUNT} rules < 500); keeping existing list" 2>/dev/null || true
     exit 1
+fi
+
+TARGET="\${DEST}/20-combined.conf"
+BACKUP="\${WORK}/prev.conf"
+if [[ -f "\${TARGET}" ]]; then
+    PREV_COUNT="$(wc -l < "\${TARGET}" | tr -d ' ')"
+    if [[ "\${PREV_COUNT}" -ge 500 && "\${BLOCKER_FORCE_LIST_UPDATE:-0}" != "1" ]]; then
+        if (( COUNT * 2 < PREV_COUNT )); then
+            echo "[list-update] ERROR: suspicious drop (\${COUNT} vs \${PREV_COUNT} previous, >50% shrink). Keeping existing list." >&2
+            logger -t blocker-adulte "WARN: list-update rejected (drop \${COUNT} < 50% of \${PREV_COUNT}); keeping existing list" 2>/dev/null || true
+            exit 1
+        fi
+    fi
+    cp -a "\${TARGET}" "\${BACKUP}"
 fi
 
 if command -v dnsmasq >/dev/null 2>&1; then
     if ! dnsmasq --test --conf-file="\${OUT}" >/dev/null 2>&1; then
         echo "[list-update] ERROR: dnsmasq validation failed. Keeping existing list." >&2
+        logger -t blocker-adulte "ERROR: list-update dnsmasq --test failed; keeping existing list" 2>/dev/null || true
         exit 1
     fi
 fi
-
-TARGET="\${DEST}/20-combined.conf"
-BACKUP="\${WORK}/prev.conf"
-[[ -f "\${TARGET}" ]] && cp -a "\${TARGET}" "\${BACKUP}"
 
 install -m 0644 "\${OUT}" "\${TARGET}"
 command -v restorecon >/dev/null 2>&1 && restorecon -F "\${TARGET}" >/dev/null 2>&1 || true
@@ -213,6 +245,7 @@ ${libDir}/blocker-safesearch || echo "[list-update] WARN: SafeSearch refresh fai
 if systemctl is-active --quiet blocker-resolver.service 2>/dev/null; then
     if ! systemctl restart blocker-resolver.service; then
         echo "[list-update] ERROR: resolver restart failed, rolling back!" >&2
+        logger -t blocker-adulte "ERROR: resolver restart failed after list-update; rolling back" 2>/dev/null || true
         if [[ -f "\${BACKUP}" ]]; then
             install -m 0644 "\${BACKUP}" "\${TARGET}"
             systemctl restart blocker-resolver.service || true
@@ -221,6 +254,7 @@ if systemctl is-active --quiet blocker-resolver.service 2>/dev/null; then
     fi
 fi
 
+logger -t blocker-adulte "OK: list-update active (\${COUNT} unique rules)" 2>/dev/null || true
 echo "[list-update] OK: \${COUNT} unique rules active."
 `;
 }
@@ -236,12 +270,24 @@ CONF="/etc/blocker-adulte/blocker.conf"
 OPTOUT="/run/blocker-adulte/uninstall-in-progress"
 [[ -r "\${CONF}" ]] && source "\${CONF}"
 INTERVAL="\${BLOCKER_GUARD_INTERVAL:-15}"
+[[ "\${INTERVAL}" =~ ^[0-9]+$ && "\${INTERVAL}" -ge 5 ]] || INTERVAL=15
+if [[ -n "\${WATCHDOG_USEC:-}" && "\${WATCHDOG_USEC}" =~ ^[0-9]+$ ]]; then
+    WD_HALF=$(( WATCHDOG_USEC / 2000000 ))
+    if [[ "\${WD_HALF}" -ge 5 && "\${INTERVAL}" -gt "\${WD_HALF}" ]]; then
+        INTERVAL="\${WD_HALF}"
+    fi
+fi
 
 notify_watchdog() {
     if command -v systemd-notify >/dev/null 2>&1 && [[ -n "\${WATCHDOG_USEC:-}" ]]; then
         systemd-notify WATCHDOG=1 2>/dev/null || true
     fi
 }
+
+# Signal readiness for systemd Type=notify (prevents 90s startup timeout & rollback)
+if command -v systemd-notify >/dev/null 2>&1; then
+    systemd-notify --ready 2>/dev/null || true
+fi
 
 while true; do
     if [[ -e "\${OPTOUT}" ]]; then
@@ -300,24 +346,22 @@ AUTH_FLAG="/run/blocker-adulte/config-edit-authorized"
 
 # 0. Enforce baseline integrity BEFORE sourcing blocker.conf (prevents tampered config disabling checks)
 if [[ ! -e "\${AUTH_FLAG}" && ! -e "\${UPGRADE_FLAG}" ]]; then
-    if [[ -f "\${BASEDIR}/blocker.conf.sha256" && -f "\${CONF}" ]]; then
-        if ! sha256sum -c "\${BASEDIR}/blocker.conf.sha256" >/dev/null 2>&1; then
-            logger -t blocker-adulte "REVERT: unauthorized modification to \${CONF} detected; restoring baseline!"
-            if [[ -f "\${BASEDIR}/blocker.conf" ]]; then
-                command -v chattr >/dev/null 2>&1 && chattr -i "\${CONF}" 2>/dev/null || true
-                install -m 0644 "\${BASEDIR}/blocker.conf" "\${CONF}"
-                command -v restorecon >/dev/null 2>&1 && restorecon -F "\${CONF}" >/dev/null 2>&1 || true
-            fi
+    if [[ -f "\${BASEDIR}/blocker.conf" && -f "\${BASEDIR}/blocker.conf.sha256" ]]; then
+        if [[ ! -f "\${CONF}" ]] || ! sha256sum -c "\${BASEDIR}/blocker.conf.sha256" >/dev/null 2>&1; then
+            logger -t blocker-adulte "REVERT: unauthorized change or deletion of \${CONF} detected; restoring baseline!"
+            install -d -m 0755 /etc/blocker-adulte
+            [[ -e "\${CONF}" ]] && command -v chattr >/dev/null 2>&1 && chattr -i "\${CONF}" 2>/dev/null || true
+            install -m 0644 "\${BASEDIR}/blocker.conf" "\${CONF}"
+            command -v restorecon >/dev/null 2>&1 && restorecon -F "\${CONF}" >/dev/null 2>&1 || true
         fi
     fi
-    if [[ -f "\${BASEDIR}/50-perso.conf.sha256" && -f "\${DEST}/50-perso.conf" ]]; then
-        if ! sha256sum -c "\${BASEDIR}/50-perso.conf.sha256" >/dev/null 2>&1; then
-            logger -t blocker-adulte "REVERT: unauthorized modification to 50-perso.conf detected; restoring baseline!"
-            if [[ -f "\${BASEDIR}/50-perso.conf" ]]; then
-                install -m 0644 "\${BASEDIR}/50-perso.conf" "\${DEST}/50-perso.conf"
-                command -v restorecon >/dev/null 2>&1 && restorecon -F "\${DEST}/50-perso.conf" >/dev/null 2>&1 || true
-                systemctl restart blocker-resolver.service 2>/dev/null || true
-            fi
+    if [[ -f "\${BASEDIR}/50-perso.conf" && -f "\${BASEDIR}/50-perso.conf.sha256" ]]; then
+        if [[ ! -f "\${DEST}/50-perso.conf" ]] || ! sha256sum -c "\${BASEDIR}/50-perso.conf.sha256" >/dev/null 2>&1; then
+            logger -t blocker-adulte "REVERT: unauthorized change or deletion of 50-perso.conf detected; restoring baseline!"
+            install -d -m 0755 "\${DEST}"
+            install -m 0644 "\${BASEDIR}/50-perso.conf" "\${DEST}/50-perso.conf"
+            command -v restorecon >/dev/null 2>&1 && restorecon -F "\${DEST}/50-perso.conf" >/dev/null 2>&1 || true
+            systemctl restart blocker-resolver.service 2>/dev/null || true
         fi
     fi
 fi
@@ -338,7 +382,7 @@ if [[ "\${BLOCKER_BLOCK_TUNNELS:-oui}" = "oui" ]] && ! nft list table inet block
 fi
 
 # 3. Ensure services are running unless voluntarily disabled
-for u in blocker-resolver.service blocker-guard.service blocker-policies.path; do
+for u in blocker-resolver.service blocker-guard.service blocker-list-update.timer blocker-policies.path; do
     case "$(systemctl is-enabled "\${u}" 2>/dev/null || true)" in
         disabled|masked) continue ;;
     esac
@@ -368,7 +412,7 @@ elif [[ "\${BLOCKER_LOCK_HOSTS:-auto}" = "auto" ]]; then
 fi
 
 if command -v chattr >/dev/null 2>&1 && [[ "\${BLOCKER_ATOMIC_OS:-non}" != "oui" ]]; then
-    for f in /etc/nftables/blocker-adulte.nft /etc/nftables/blocker-adulte-tunnels.nft \
+    for f in /etc/nftables/blocker-adulte.nft /etc/nftables/blocker-adulte-boot.nft /etc/nftables/blocker-adulte-tunnels.nft \
              /etc/dnsmasq.d/blocker-adulte.conf /etc/systemd/resolved.conf.d/blocker-adulte.conf \
              /etc/firefox/policies/policies.json /etc/opt/chrome/policies/managed/blocker-adulte.json \
              /etc/chromium/policies/managed/blocker-adulte.json /etc/opt/chromium/policies/managed/blocker-adulte.json \
@@ -397,9 +441,12 @@ BASEDIR="\${STATEDIR}/baseline"
 PERSO="\${STATEDIR}/blocklists/50-perso.conf"
 UNLOCK_FILE="\${STATEDIR}/edit-unlock-request"
 AUTH_FLAG="/run/blocker-adulte/config-edit-authorized"
-[[ -r "\${CONF}" ]] && source "\${CONF}"
+LOCK_CONF="\${CONF}"
+[[ -r "\${BASEDIR}/blocker.conf" ]] && LOCK_CONF="\${BASEDIR}/blocker.conf"
+[[ -r "\${LOCK_CONF}" ]] && source "\${LOCK_CONF}"
 
 COOLING_HOURS="\${BLOCKER_COOLING_OFF_HOURS:-72}"
+[[ "\${COOLING_HOURS}" =~ ^[0-9]+$ ]] || COOLING_HOURS=72
 PARTNER_HASH="\${BLOCKER_PARTNER_SHA256:-}"
 
 require_locks() {
@@ -439,12 +486,18 @@ require_locks() {
 
 refresh_perso_baseline() {
     install -d -m 0700 "\${BASEDIR}"
-    [[ -f "\${PERSO}" ]] && { cp -a "\${PERSO}" "\${BASEDIR}/50-perso.conf"; sha256sum "\${PERSO}" > "\${BASEDIR}/50-perso.conf.sha256"; }
+    if [[ -f "\${PERSO}" ]]; then
+        cp -a "\${PERSO}" "\${BASEDIR}/50-perso.conf"
+        sha256sum "\${PERSO}" > "\${BASEDIR}/50-perso.conf.sha256"
+    fi
 }
 
 refresh_all_baseline() {
     install -d -m 0700 "\${BASEDIR}"
-    [[ -f "\${CONF}" ]] && { cp -a "\${CONF}" "\${BASEDIR}/blocker.conf"; sha256sum "\${CONF}" > "\${BASEDIR}/blocker.conf.sha256"; }
+    if [[ -f "\${CONF}" ]]; then
+        cp -a "\${CONF}" "\${BASEDIR}/blocker.conf"
+        sha256sum "\${CONF}" > "\${BASEDIR}/blocker.conf.sha256"
+    fi
     refresh_perso_baseline
 }
 
@@ -463,6 +516,7 @@ case "\${cmd}" in
         fi
         install -d -m 0755 "\${STATEDIR}/blocklists"
         touch "\${PERSO}"
+        chmod 0644 "\${PERSO}"
         if ! grep -qxF "address=/\${d}/#" "\${PERSO}"; then
             printf 'address=/%s/#\\n' "\${d}" >> "\${PERSO}"
         fi
@@ -548,7 +602,7 @@ if command -v flatpak >/dev/null 2>&1; then
         if [[ -d "\${home}/.var/app/org.mozilla.firefox" ]]; then
             install -d -m 0755 "\${home}/.var/app/org.mozilla.firefox/.mozilla/firefox"
             install -m 0644 "\${SRC}/firefox-policies.json" "\${home}/.var/app/org.mozilla.firefox/.mozilla/firefox/policies.json"
-            chown "\${user_name}:\${user_name}" "\${home}/.var/app/org.mozilla.firefox/.mozilla/firefox/policies.json" 2>/dev/null || true
+            chown "\${user_name}:" "\${home}/.var/app/org.mozilla.firefox/.mozilla/firefox/policies.json" 2>/dev/null || true
         fi
         for pair in \
             "com.google.Chrome|config/google-chrome/policies/managed|chrome-policies.json" \
@@ -559,7 +613,7 @@ if command -v flatpak >/dev/null 2>&1; then
             if [[ -d "\${home}/.var/app/\${app_id}" ]]; then
                 install -d -m 0755 "\${home}/.var/app/\${app_id}/\${rel_dir}"
                 install -m 0644 "\${SRC}/\${tpl}" "\${home}/.var/app/\${app_id}/\${rel_dir}/blocker-adulte.json"
-                chown "\${user_name}:\${user_name}" "\${home}/.var/app/\${app_id}/\${rel_dir}/blocker-adulte.json" 2>/dev/null || true
+                chown "\${user_name}:" "\${home}/.var/app/\${app_id}/\${rel_dir}/blocker-adulte.json" 2>/dev/null || true
             fi
         done
     done
@@ -588,7 +642,7 @@ cleanup() {
 trap cleanup EXIT
 
 if command -v chattr >/dev/null 2>&1; then
-    for f in /etc/hosts /etc/nftables/blocker-adulte.nft /etc/nftables/blocker-adulte-tunnels.nft \
+    for f in /etc/hosts /etc/nftables/blocker-adulte.nft /etc/nftables/blocker-adulte-boot.nft /etc/nftables/blocker-adulte-tunnels.nft \
              /etc/dnsmasq.d/blocker-adulte.conf /etc/systemd/resolved.conf.d/blocker-adulte.conf \
              /etc/firefox/policies/policies.json /etc/opt/chrome/policies/managed/blocker-adulte.json \
              /etc/chromium/policies/managed/blocker-adulte.json /etc/opt/chromium/policies/managed/blocker-adulte.json \
@@ -677,13 +731,26 @@ echo "=== SafeZone Hardened v3 — Active Bypass Audit ==="
 CONF="/etc/blocker-adulte/blocker.conf"
 [[ -r "\${CONF}" ]] && source "\${CONF}"
 
-# 0. Config integrity hash check (baseline)
+# 0. Config & personal blocklist integrity hash checks (baseline)
 HASHFILE="/var/lib/blocker-adulte/baseline/blocker.conf.sha256"
-if [[ -f "\${HASHFILE}" && -f "\${CONF}" ]]; then
-    if sha256sum -c "\${HASHFILE}" >/dev/null 2>&1; then
+if [[ -f "\${HASHFILE}" ]]; then
+    if [[ ! -f "\${CONF}" ]]; then
+        fail "TAMPER: blocker.conf is MISSING (self-heal will restore from baseline)"
+    elif sha256sum -c "\${HASHFILE}" >/dev/null 2>&1; then
         ok "blocker.conf integrity matches protected baseline SHA-256"
     else
         fail "TAMPER: blocker.conf differs from baseline SHA-256 (self-heal will revert)"
+    fi
+fi
+PERSO_HASH="/var/lib/blocker-adulte/baseline/50-perso.conf.sha256"
+PERSO_FILE="/var/lib/blocker-adulte/blocklists/50-perso.conf"
+if [[ -f "\${PERSO_HASH}" ]]; then
+    if [[ ! -f "\${PERSO_FILE}" ]]; then
+        fail "TAMPER: 50-perso.conf is MISSING (self-heal will restore from baseline)"
+    elif sha256sum -c "\${PERSO_HASH}" >/dev/null 2>&1; then
+        ok "50-perso.conf integrity matches protected baseline SHA-256"
+    else
+        fail "TAMPER: 50-perso.conf differs from baseline SHA-256 (self-heal will revert)"
     fi
 fi
 
@@ -729,22 +796,30 @@ if command -v dig >/dev/null 2>&1; then
         *) fail "Port 53 bypass succeeded: @8.8.8.8 dns.google -> \${ans}" ;;
     esac
 
-    for d in www.google.com www.youtube.com www.bing.com duckduckgo.com; do
-        ans="$(dig +short +time=2 +tries=1 @127.0.0.1 "\${d}" 2>/dev/null | grep -E '^[0-9.]+$' | sort | head -1)"
-        expected="$(grep "^address=/\${d}/" /var/lib/blocker-adulte/blocklists/05-safesearch.conf 2>/dev/null | sed 's|.*/||' | grep -E '^[0-9.]+$' | sort | head -1)"
-        if [[ -n "\${ans}" && -n "\${expected}" && "\${ans}" == "\${expected}" ]]; then
-            ok "SafeSearch enforced: \${d} -> \${ans}"
-        else
-            fail "SafeSearch mismatch: \${d} got=\${ans:-none} expected=\${expected:-none}"
-        fi
-    done
+    if [[ "\${BLOCKER_SAFESEARCH:-oui}" = "oui" ]]; then
+        for d in www.google.com www.youtube.com www.bing.com duckduckgo.com; do
+            ans="$(dig +short +time=2 +tries=1 @127.0.0.1 "\${d}" 2>/dev/null | grep -E '^[0-9.]+$' | sort | head -1)"
+            expected="$(grep "^address=/\${d}/" /var/lib/blocker-adulte/blocklists/05-safesearch.conf 2>/dev/null | sed 's|.*/||' | grep -E '^[0-9.]+$' | sort | head -1)"
+            if [[ -n "\${ans}" && -n "\${expected}" && "\${ans}" == "\${expected}" ]]; then
+                ok "SafeSearch enforced: \${d} -> \${ans}"
+            else
+                fail "SafeSearch mismatch: \${d} got=\${ans:-none} expected=\${expected:-none}"
+            fi
+        done
+    else
+        warn "SafeSearch disabled (BLOCKER_SAFESEARCH=non)"
+    fi
 else
     warn "dig not installed — skipped live DNS queries"
 fi
 
 # 3. nftables tables (fixed v3: no ip6 nat drop table; all drops live in inet blocker_adulte)
 if command -v nft >/dev/null 2>&1; then
-    for tbl in "ip blocker_adulte_nat" "inet blocker_adulte" "inet blocker_adulte_tunnels"; do
+    NFT_TABLES=("ip blocker_adulte_nat" "inet blocker_adulte")
+    if [[ "\${BLOCKER_BLOCK_TUNNELS:-oui}" = "oui" ]]; then
+        NFT_TABLES+=("inet blocker_adulte_tunnels")
+    fi
+    for tbl in "\${NFT_TABLES[@]}"; do
         # shellcheck disable=SC2086
         if nft list table \${tbl} >/dev/null 2>&1; then
             ok "nftables table loaded: \${tbl}"
@@ -809,7 +884,7 @@ if command -v NetworkManager >/dev/null 2>&1; then
 fi
 
 # 6. Privilege separation check (daily user without sudo is critical for true 100% self-control)
-SUDOERS_COUNT="$(getent group sudo wheel 2>/dev/null | cut -d: -f4 | tr ',' '\\n' | grep -c . || true)"
+SUDOERS_COUNT="$(getent group sudo wheel 2>/dev/null | cut -d: -f4 | tr ',' '\\n' | sort -u | grep -c . || true)"
 if [[ "\${SUDOERS_COUNT}" -gt 1 ]]; then
     warn "Multiple users have sudo/wheel (\${SUDOERS_COUNT}); consider blocker-lockdown-user for daily account"
 fi
@@ -818,6 +893,21 @@ fi
 if [[ -e /etc/audit/rules.d/blocker-adulte.rules ]] && command -v auditctl >/dev/null 2>&1; then
     nb="$(auditctl -l 2>/dev/null | grep -c blocker-adulte || true)"
     if [[ "\${nb}" -gt 0 ]]; then ok "auditd watching \${nb} rules"; else warn "auditd rules installed but not loaded"; fi
+fi
+
+# 8. Blocklist freshness check (20-combined.conf updated automatically by blocker-list-update.timer)
+COMBINED="/var/lib/blocker-adulte/blocklists/20-combined.conf"
+if [[ -s "\${COMBINED}" ]]; then
+    cnt="$(wc -l < "\${COMBINED}" | tr -d ' ')"
+    age_sec=$(( $(date +%s) - $(stat -c %Y "\${COMBINED}" 2>/dev/null || date +%s) ))
+    age_h=$(( age_sec / 3600 ))
+    if [[ "\${age_h}" -le 72 ]]; then
+        ok "Combined blocklist fresh: \${cnt} rules (\${age_h}h old)"
+    else
+        warn "Combined blocklist stale (\${age_h}h old, \${cnt} rules) — check blocker-list-update.timer"
+    fi
+else
+    warn "Combined blocklist not downloaded yet (base rules active; runs via blocker-list-update.timer)"
 fi
 
 echo
@@ -836,9 +926,13 @@ set -euo pipefail
 
 [[ "$(id -u)" -eq 0 ]] || { echo "Run as root (sudo)." >&2; exit 1; }
 CONF="/etc/blocker-adulte/blocker.conf"
-[[ -r "\${CONF}" ]] && source "\${CONF}"
+BASEDIR="/var/lib/blocker-adulte/baseline"
+LOCK_CONF="\${CONF}"
+[[ -r "\${BASEDIR}/blocker.conf" ]] && LOCK_CONF="\${BASEDIR}/blocker.conf"
+[[ -r "\${LOCK_CONF}" ]] && source "\${LOCK_CONF}"
 
 COOLING_HOURS="\${BLOCKER_COOLING_OFF_HOURS:-${config.coolingOffHours}}"
+[[ "\${COOLING_HOURS}" =~ ^[0-9]+$ ]] || COOLING_HOURS=${Math.max(0, config.coolingOffHours)}
 PARTNER_HASH="\${BLOCKER_PARTNER_SHA256:-${config.partnerPasswordHash}}"
 UNLOCK_FILE="/var/lib/blocker-adulte/unlock-request"
 RUNDIR="/run/blocker-adulte"
@@ -870,6 +964,11 @@ check_locks() {
         fi
         local started elapsed remaining
         started="$(cat "\${UNLOCK_FILE}")"
+        if [[ ! "\${started}" =~ ^[0-9]+$ ]]; then
+            echo "\${now}" > "\${UNLOCK_FILE}"
+            echo "Invalid cooling-off timestamp reset (\${COOLING_HOURS}h)." >&2
+            exit 1
+        fi
         elapsed=$(( now - started ))
         if [[ "\${elapsed}" -lt "\${target_sec}" ]]; then
             remaining=$(( (target_sec - elapsed + 59) / 60 ))
@@ -918,8 +1017,9 @@ case "\${phase}" in
         echo "Phase 1 done (watchdogs & timers stopped)."
         ;;
     2)
-        for f in /etc/hosts /etc/nftables/blocker-adulte.nft /etc/nftables/blocker-adulte-tunnels.nft \
-                 /etc/dnsmasq.d/blocker-adulte.conf /etc/systemd/resolved.conf.d/blocker-adulte.conf \
+        for f in /etc/hosts /etc/blocker-adulte/blocker.conf /etc/nftables/blocker-adulte.nft /etc/nftables/blocker-adulte-tunnels.nft \
+                 /etc/nftables/blocker-adulte-boot.nft /etc/dnsmasq.d/blocker-adulte.conf /etc/systemd/resolved.conf.d/blocker-adulte.conf \
+                 /etc/NetworkManager/dispatcher.d/90-blocker-adulte \
                  /etc/firefox/policies/policies.json /etc/opt/chrome/policies/managed/blocker-adulte.json \
                  /etc/chromium/policies/managed/blocker-adulte.json /etc/opt/chromium/policies/managed/blocker-adulte.json \
                  /etc/brave/policies/managed/blocker-adulte.json /etc/opt/edge/policies/managed/blocker-adulte.json; do
@@ -940,7 +1040,8 @@ case "\${phase}" in
         fi
         rm -rf ${libDir} ${shareDir} /etc/blocker-adulte \
                /etc/dnsmasq.d/blocker-adulte.conf /etc/nftables/blocker-adulte.nft \
-               /etc/nftables/blocker-adulte-tunnels.nft /etc/systemd/resolved.conf.d/blocker-adulte.conf \
+               /etc/nftables/blocker-adulte-tunnels.nft /etc/nftables/blocker-adulte-boot.nft \
+               /etc/systemd/resolved.conf.d/blocker-adulte.conf \
                /etc/NetworkManager/dispatcher.d/90-blocker-adulte
         rm -f /etc/opensnitchd/rules/sz-deny-tor-stack.json /etc/opensnitchd/rules/sz-deny-vpn-binaries.json /etc/opensnitchd/rules/sz-deny-proxies.json
         rm -f /etc/systemd/system/blocker-*.service /etc/systemd/system/blocker-*.timer /etc/systemd/system/blocker-*.path
@@ -950,12 +1051,16 @@ case "\${phase}" in
         ;;
     4)
         sed -i '/blocker-adulte/d' ${profile.nftPersistFile} 2>/dev/null || true
-        for t in "ip blocker_adulte_nat" "inet blocker_adulte" \
+        for t in "ip blocker_adulte_nat" "inet blocker_adulte" "inet blocker_adulte_boot" \
                  "inet blocker_adulte_tunnels" "ip blocker_adulte_base_nat" "inet blocker_adulte_base"; do
             # shellcheck disable=SC2086
             nft delete table \${t} 2>/dev/null || true
         done
         rm -f /etc/audit/rules.d/blocker-adulte.rules /etc/dracut.conf.d/99-blocker-adulte.conf
+        rm -rf /etc/initramfs-tools/hooks/blocker-adulte /etc/initramfs-tools/scripts/init-bottom/blocker-adulte \
+               /usr/lib/dracut/modules.d/99blocker-adulte \
+               /etc/initcpio/install/blocker-adulte /etc/initcpio/hooks/blocker-adulte
+        ${isAtomic ? '# On atomic OS, leave initramfs rebuild manual (rpm-ostree initramfs --disable if enabled)' : `${profile.initramfsRebuild} 2>/dev/null || true`}
         command -v augenrules >/dev/null 2>&1 && augenrules --load || true
         rm -rf /var/lib/blocker-adulte "\${RUNDIR}" ${sbinDir}/blocker-audit ${sbinDir}/blocker-edit ${sbinDir}/blocker-os-upgrade ${sbinDir}/blocker-lockdown-user
         ${profile.userdelCommand} 2>/dev/null || true
@@ -969,7 +1074,7 @@ esac
 
 function buildInitramfsInstallSnippet(config: BlockerConfig): string {
   if (config.osFamily === 'debian') {
-    return `echo "[initramfs] Installing initramfs-tools early-boot DNS/DoT guard..."
+    return `echo "[initramfs] Installing initramfs-tools early-boot DNS/DoT guard (skuid-free)..."
 install -d -m 0755 /etc/initramfs-tools/hooks /etc/initramfs-tools/scripts/init-bottom
 cat <<'__SZ_EOF__' > /etc/initramfs-tools/hooks/blocker-adulte
 #!/bin/sh
@@ -978,15 +1083,15 @@ prereqs() { echo "$PREREQ"; }
 case "\${1:-}" in prereqs) prereqs; exit 0 ;; esac
 . /usr/share/initramfs-tools/hook-functions
 command -v nft >/dev/null 2>&1 && copy_exec "$(command -v nft)" /sbin
-[ -f /etc/nftables/blocker-adulte.nft ] && copy_file config /etc/nftables/blocker-adulte.nft /etc/nftables/blocker-adulte.nft
+[ -f /etc/nftables/blocker-adulte-boot.nft ] && copy_file config /etc/nftables/blocker-adulte-boot.nft /etc/nftables/blocker-adulte-boot.nft
 __SZ_EOF__
 cat <<'__SZ_EOF__' > /etc/initramfs-tools/scripts/init-bottom/blocker-adulte
 #!/bin/sh
 PREREQ=""
 prereqs() { echo "$PREREQ"; }
 case "\${1:-}" in prereqs) prereqs; exit 0 ;; esac
-if [ -x /sbin/nft ] && [ -f /etc/nftables/blocker-adulte.nft ]; then
-    /sbin/nft -f /etc/nftables/blocker-adulte.nft 2>/dev/null || true
+if [ -x /sbin/nft ] && [ -f /etc/nftables/blocker-adulte-boot.nft ]; then
+    /sbin/nft -f /etc/nftables/blocker-adulte-boot.nft 2>/dev/null || true
 fi
 __SZ_EOF__
 chmod 0755 /etc/initramfs-tools/hooks/blocker-adulte /etc/initramfs-tools/scripts/init-bottom/blocker-adulte
@@ -997,15 +1102,15 @@ command -v update-initramfs >/dev/null 2>&1 && update-initramfs -u || true`;
     return `echo "[initramfs] Atomic OS detected — writing dracut drop-in (do NOT run dracut --force)."
 install -d -m 0755 /etc/dracut.conf.d
 cat <<'__SZ_EOF__' > /etc/dracut.conf.d/99-blocker-adulte.conf
-# SafeZone early-boot nftables include for Fedora Silverblue / Atomic
-install_items+=" /etc/nftables/blocker-adulte.nft "
+# SafeZone early-boot skuid-free nftables include for Fedora Silverblue / Atomic
+install_items+=" /etc/nftables/blocker-adulte-boot.nft "
 __SZ_EOF__
 echo "  NOTE: To bake nftables rules into the initramfs on Silverblue, run manually:"
-echo "    sudo rpm-ostree initramfs --enable --arg=-I --arg=/etc/nftables/blocker-adulte.nft"`;
+echo "    sudo rpm-ostree initramfs --enable --arg=-I --arg=/etc/nftables/blocker-adulte-boot.nft"`;
   }
 
   if (config.osFamily === 'rhel' || config.osFamily === 'suse') {
-    return `echo "[initramfs] Installing dracut early-boot module..."
+    return `echo "[initramfs] Installing dracut early-boot module (skuid-free)..."
 install -d -m 0755 /usr/lib/dracut/modules.d/99blocker-adulte
 cat <<'__SZ_EOF__' > /usr/lib/dracut/modules.d/99blocker-adulte/module-setup.sh
 #!/bin/bash
@@ -1013,14 +1118,14 @@ check() { return 0; }
 depends() { return 0; }
 install() {
     command -v nft >/dev/null 2>&1 && inst_binary "$(command -v nft)"
-    [[ -f /etc/nftables/blocker-adulte.nft ]] && inst_simple /etc/nftables/blocker-adulte.nft
+    [[ -f /etc/nftables/blocker-adulte-boot.nft ]] && inst_simple /etc/nftables/blocker-adulte-boot.nft
     inst_hook pre-pivot 99 "$moddir/blocker-adulte-prepivot.sh"
 }
 __SZ_EOF__
 cat <<'__SZ_EOF__' > /usr/lib/dracut/modules.d/99blocker-adulte/blocker-adulte-prepivot.sh
 #!/bin/sh
-if command -v nft >/dev/null 2>&1 && [ -f /etc/nftables/blocker-adulte.nft ]; then
-    nft -f /etc/nftables/blocker-adulte.nft 2>/dev/null || true
+if command -v nft >/dev/null 2>&1 && [ -f /etc/nftables/blocker-adulte-boot.nft ]; then
+    nft -f /etc/nftables/blocker-adulte-boot.nft 2>/dev/null || true
 fi
 __SZ_EOF__
 chmod 0755 /usr/lib/dracut/modules.d/99blocker-adulte/*.sh
@@ -1028,22 +1133,22 @@ command -v dracut >/dev/null 2>&1 && dracut --force --regenerate-all || true`;
   }
 
   if (config.osFamily === 'arch') {
-    return `echo "[initramfs] Installing mkinitcpio hook files..."
+    return `echo "[initramfs] Installing mkinitcpio hook files (skuid-free)..."
 install -d -m 0755 /etc/initcpio/install /etc/initcpio/hooks
 cat <<'__SZ_EOF__' > /etc/initcpio/install/blocker-adulte
 #!/bin/bash
 build() {
     command -v nft >/dev/null 2>&1 && add_binary "$(command -v nft)"
-    [[ -f /etc/nftables/blocker-adulte.nft ]] && add_file /etc/nftables/blocker-adulte.nft
+    [[ -f /etc/nftables/blocker-adulte-boot.nft ]] && add_file /etc/nftables/blocker-adulte-boot.nft
     add_runscript
 }
-help() { echo "Loads SafeZone nftables rules before user login."; }
+help() { echo "Loads SafeZone early-boot nftables rules before user login."; }
 __SZ_EOF__
 cat <<'__SZ_EOF__' > /etc/initcpio/hooks/blocker-adulte
 #!/bin/sh
 run_hook() {
-    if command -v nft >/dev/null 2>&1 && [ -f /etc/nftables/blocker-adulte.nft ]; then
-        nft -f /etc/nftables/blocker-adulte.nft 2>/dev/null || true
+    if command -v nft >/dev/null 2>&1 && [ -f /etc/nftables/blocker-adulte-boot.nft ]; then
+        nft -f /etc/nftables/blocker-adulte-boot.nft 2>/dev/null || true
     fi
 }
 __SZ_EOF__
@@ -1068,6 +1173,7 @@ export function buildSelfContainedInstaller(
   const baseBlocklist = buildBaseBlocklistConf(config);
   const personalBlocklist = buildPersonalBlocklistConf(personalDomains, 'en');
   const nftMain = buildNftablesMain(config);
+  const nftBoot = buildNftablesBoot(config);
   const nftTunnels = buildNftablesTunnels(config);
   const firefoxPolicy = buildFirefoxPolicy(config);
   const chromePolicy = buildChromiumFamilyPolicy(config, 'chrome');
@@ -1105,14 +1211,114 @@ fi`
 
   return `#!/usr/bin/env bash
 # ============================================================================
-# SafeZone Hardened v3 — Full 8-component, plain-text, auditable Linux installer
+# SafeZone Hardened v3 — Full 8-component, ATOMIC, plain-text Linux installer
 # Target family: ${profile.name} | Profile: ${config.profile}
 # Binary dirs: ${libDir} | ${sbinDir}
+# Transactional guarantee: either ALL core components install & validate,
+# or the trap automatically rolls back every file, nft table, unit & user.
 # Review every line before running:  sudo bash install-safezone-hardened.sh
 # ============================================================================
 set -euo pipefail
 
 [[ "$(id -u)" -eq 0 ]] || { echo "Must be run as root (sudo)." >&2; exit 1; }
+
+# Prevent concurrent installer runs
+TX_LOCK="/run/blocker-adulte-install.lock"
+if command -v flock >/dev/null 2>&1; then
+    mkdir -p "$(dirname "\${TX_LOCK}")"
+    exec 9>"\${TX_LOCK}"
+    if ! flock -n 9; then
+        echo "ERROR: another SafeZone installer instance is already running." >&2
+        exit 1
+    fi
+fi
+
+TX_STAGE="$(mktemp -d)"
+TX_STARTED=0
+TX_COMMITTED=0
+TX_CREATED_USER=0
+TX_INITRAMFS_TOUCHED=0
+TX_NFT_MAIN="${profile.nftPersistFile}"
+TX_NFT_EXISTED=0
+TX_BACKUP="\${TX_STAGE}/backup"
+mkdir -p "\${TX_BACKUP}"
+
+sz_backup_if_exists() {
+    local p="$1"
+    if [[ -e "\${p}" || -L "\${p}" ]]; then
+        mkdir -p "\${TX_BACKUP}$(dirname "\${p}")"
+        cp -a "\${p}" "\${TX_BACKUP}\${p}" 2>/dev/null || true
+    fi
+}
+
+sz_rollback() {
+    local rc="$1"
+    echo "[ROLLBACK] Installation failed (exit \${rc}) — reverting ALL SafeZone changes..." >&2
+    set +e
+    systemctl disable --now blocker-guard.service blocker-resolver.service blocker-selfheal.timer blocker-list-update.timer blocker-policies.path >/dev/null 2>&1 || true
+
+    for f in /etc/hosts /etc/blocker-adulte/blocker.conf /etc/nftables/blocker-adulte.nft \
+             /etc/nftables/blocker-adulte-boot.nft /etc/nftables/blocker-adulte-tunnels.nft \
+             /etc/dnsmasq.d/blocker-adulte.conf /etc/systemd/resolved.conf.d/blocker-adulte.conf \
+             /etc/NetworkManager/dispatcher.d/90-blocker-adulte \
+             /etc/firefox/policies/policies.json /etc/opt/chrome/policies/managed/blocker-adulte.json \
+             /etc/chromium/policies/managed/blocker-adulte.json /etc/opt/chromium/policies/managed/blocker-adulte.json \
+             /etc/brave/policies/managed/blocker-adulte.json /etc/opt/edge/policies/managed/blocker-adulte.json; do
+        [[ -e "\${f}" ]] && command -v chattr >/dev/null 2>&1 && chattr -i "\${f}" >/dev/null 2>&1 || true
+    done
+
+    for t in "ip blocker_adulte_nat" "inet blocker_adulte" "inet blocker_adulte_boot" \
+             "inet blocker_adulte_tunnels" "ip blocker_adulte_base_nat" "inet blocker_adulte_base"; do
+        # shellcheck disable=SC2086
+        nft delete table \${t} >/dev/null 2>&1 || true
+    done
+
+    if [[ "\${TX_NFT_EXISTED}" -eq 1 && -f "\${TX_STAGE}/nft-persist.bak" ]]; then
+        cp -a "\${TX_STAGE}/nft-persist.bak" "\${TX_NFT_MAIN}" >/dev/null 2>&1 || true
+    elif [[ "\${TX_NFT_EXISTED}" -eq 0 ]]; then
+        rm -f "\${TX_NFT_MAIN}" >/dev/null 2>&1 || true
+    fi
+
+    rm -rf /etc/blocker-adulte ${libDir} ${shareDir} /var/lib/blocker-adulte /run/blocker-adulte \
+           /etc/dnsmasq.d/blocker-adulte.conf /etc/nftables/blocker-adulte.nft \
+           /etc/nftables/blocker-adulte-boot.nft /etc/nftables/blocker-adulte-tunnels.nft \
+           /etc/systemd/resolved.conf.d/blocker-adulte.conf \
+           /etc/NetworkManager/dispatcher.d/90-blocker-adulte \
+           /etc/audit/rules.d/blocker-adulte.rules /etc/dracut.conf.d/99-blocker-adulte.conf \
+           /etc/initramfs-tools/hooks/blocker-adulte /etc/initramfs-tools/scripts/init-bottom/blocker-adulte \
+           /usr/lib/dracut/modules.d/99blocker-adulte \
+           /etc/initcpio/install/blocker-adulte /etc/initcpio/hooks/blocker-adulte \
+           ${sbinDir}/blocker-audit ${sbinDir}/blocker-edit ${sbinDir}/blocker-uninstall \
+           ${sbinDir}/blocker-lockdown-user ${sbinDir}/blocker-os-upgrade >/dev/null 2>&1 || true
+    rm -f /etc/opensnitchd/rules/sz-deny-tor-stack.json /etc/opensnitchd/rules/sz-deny-vpn-binaries.json /etc/opensnitchd/rules/sz-deny-proxies.json >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/blocker-*.service /etc/systemd/system/blocker-*.timer /etc/systemd/system/blocker-*.path >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/*.target.wants/blocker-* >/dev/null 2>&1 || true
+
+    # Restore any pre-existing files backed up before transaction started
+    if [[ -d "\${TX_BACKUP}" ]]; then
+        cp -a "\${TX_BACKUP}/." / >/dev/null 2>&1 || true
+    fi
+
+    if [[ "\${TX_CREATED_USER}" -eq 1 ]]; then
+        ${profile.userdelCommand} >/dev/null 2>&1 || true
+    fi
+
+    ${isAtomic ? '# On atomic OS, dracut drop-in already removed; initramfs was not rebuilt.' : `if [[ "\${TX_INITRAMFS_TOUCHED}" -eq 1 ]]; then\n        ${profile.initramfsRebuild} >/dev/null 2>&1 || true\n    fi`}
+
+    command -v augenrules >/dev/null 2>&1 && augenrules --load >/dev/null 2>&1 || true
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl restart systemd-resolved >/dev/null 2>&1 || true
+    echo "[ROLLBACK] Complete — system restored to pre-install state." >&2
+}
+
+sz_on_exit() {
+    local rc="$1"
+    if [[ "\${TX_STARTED}" -eq 1 && "\${TX_COMMITTED}" -ne 1 ]]; then
+        sz_rollback "\${rc}"
+    fi
+    rm -rf "\${TX_STAGE}" >/dev/null 2>&1 || true
+}
+trap 'sz_on_exit $?' EXIT
 
 echo "[1/8] Checking/installing dependencies (${profile.pkgMgr})..."
 ${installPkgCmd}
@@ -1120,15 +1326,46 @@ ${installPkgCmd}
 DNSMASQ_BIN="$(command -v dnsmasq || echo /usr/sbin/dnsmasq)"
 NOLOGIN_BIN="$(command -v nologin || echo /usr/sbin/nologin)"
 
+# Snapshot pre-existing state BEFORE starting mutating transaction
+if [[ -f "\${TX_NFT_MAIN}" ]]; then
+    TX_NFT_EXISTED=1
+    cp -a "\${TX_NFT_MAIN}" "\${TX_STAGE}/nft-persist.bak"
+fi
+for p in /etc/blocker-adulte/blocker.conf /var/lib/blocker-adulte/blocklists/50-perso.conf \
+         /etc/dnsmasq.d/blocker-adulte.conf /etc/systemd/resolved.conf.d/blocker-adulte.conf \
+         /etc/nftables/blocker-adulte.nft /etc/nftables/blocker-adulte-boot.nft \
+         /etc/nftables/blocker-adulte-tunnels.nft /etc/NetworkManager/dispatcher.d/90-blocker-adulte \
+         /etc/firefox/policies/policies.json /etc/opt/chrome/policies/managed/blocker-adulte.json \
+         /etc/chromium/policies/managed/blocker-adulte.json /etc/opt/chromium/policies/managed/blocker-adulte.json \
+         /etc/brave/policies/managed/blocker-adulte.json /etc/opt/edge/policies/managed/blocker-adulte.json; do
+    sz_backup_if_exists "\${p}"
+done
+
+# Activate atomic rollback guard for all subsequent mutations
+TX_STARTED=1
+
 echo "[2/8] Creating blocker-adulte system user and persistent directories..."
 if ! getent passwd blocker-adulte >/dev/null 2>&1; then
     useradd --system --user-group --no-create-home --home-dir /nonexistent --shell "\${NOLOGIN_BIN}" blocker-adulte
+    TX_CREATED_USER=1
 fi
 install -d -m 0755 /etc/blocker-adulte ${libDir} ${shareDir}/policies ${shareDir}/extras /var/lib/blocker-adulte/blocklists /run/blocker-adulte ${sbinDir}
 install -d -m 0700 /var/lib/blocker-adulte/baseline
 install -d -m 0755 /etc/nftables /etc/dnsmasq.d /etc/systemd/resolved.conf.d /etc/audit/rules.d
 
 echo "[3/8] Writing hardened configuration, baseline snapshot & blocklists..."
+# Clear any chattr +i left by a prior SafeZone install so re-installs are idempotent
+if command -v chattr >/dev/null 2>&1; then
+    for f in /etc/blocker-adulte/blocker.conf /etc/nftables/blocker-adulte.nft \
+             /etc/nftables/blocker-adulte-boot.nft /etc/nftables/blocker-adulte-tunnels.nft \
+             /etc/dnsmasq.d/blocker-adulte.conf /etc/systemd/resolved.conf.d/blocker-adulte.conf \
+             /etc/NetworkManager/dispatcher.d/90-blocker-adulte \
+             /etc/firefox/policies/policies.json /etc/opt/chrome/policies/managed/blocker-adulte.json \
+             /etc/chromium/policies/managed/blocker-adulte.json /etc/opt/chromium/policies/managed/blocker-adulte.json \
+             /etc/brave/policies/managed/blocker-adulte.json /etc/opt/edge/policies/managed/blocker-adulte.json; do
+        [[ -e "\${f}" ]] && chattr -i "\${f}" >/dev/null 2>&1 || true
+    done
+fi
 cat <<'__SZ_EOF__' > /etc/blocker-adulte/blocker.conf
 ${blockerConf}
 __SZ_EOF__
@@ -1170,11 +1407,16 @@ cat <<'__SZ_EOF__' > /etc/nftables/blocker-adulte.nft
 ${nftMain}
 __SZ_EOF__
 
+cat <<'__SZ_EOF__' > /etc/nftables/blocker-adulte-boot.nft
+${nftBoot}
+__SZ_EOF__
+
 cat <<'__SZ_EOF__' > /etc/nftables/blocker-adulte-tunnels.nft
 ${nftTunnels}
 __SZ_EOF__
 
 nft -c -f /etc/nftables/blocker-adulte.nft
+nft -c -f /etc/nftables/blocker-adulte-boot.nft
 ${config.blockTunnels ? 'nft -c -f /etc/nftables/blocker-adulte-tunnels.nft' : '# Tunnels rules disabled'}
 nft -f /etc/nftables/blocker-adulte.nft
 ${config.blockTunnels ? 'nft -f /etc/nftables/blocker-adulte-tunnels.nft' : ''}
@@ -1186,6 +1428,7 @@ grep -qF '/etc/nftables/blocker-adulte.nft' "\${NFT_MAIN}" || echo 'include "/et
 ${config.blockTunnels ? `grep -qF '/etc/nftables/blocker-adulte-tunnels.nft' "\${NFT_MAIN}" || echo 'include "/etc/nftables/blocker-adulte-tunnels.nft"' >> "\${NFT_MAIN}"` : ''}
 
 ${buildInitramfsInstallSnippet(config)}
+TX_INITRAMFS_TOUCHED=1
 
 echo "[5/8] Saving & deploying browser policy templates (native + Flatpak)..."
 cat <<'__SZ_EOF__' > ${shareDir}/policies/firefox-policies.json
@@ -1268,6 +1511,7 @@ if command -v restorecon >/dev/null 2>&1; then
 fi
 
 echo "[7/8] Writing systemd units (dynamic dnsmasq path, watchdogs, timers & path unit)..."
+install -d -m 0755 /etc/systemd/system
 cat <<__SZ_EOF__ > /etc/systemd/system/blocker-resolver.service
 [Unit]
 Description=SafeZone Local DNS Resolver (dnsmasq)
@@ -1276,6 +1520,9 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+RuntimeDirectory=blocker-adulte
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
 ExecStartPre=\${DNSMASQ_BIN} --test --conf-file=/etc/dnsmasq.d/blocker-adulte.conf
 ExecStart=\${DNSMASQ_BIN} --keep-in-foreground --conf-file=/etc/dnsmasq.d/blocker-adulte.conf
 ExecStartPost=/bin/sh -c 'systemctl is-enabled --quiet blocker-guard.service 2>/dev/null && systemctl start --no-block blocker-guard.service || true'
@@ -1294,7 +1541,7 @@ After=blocker-resolver.service
 [Service]
 Type=notify
 NotifyAccess=all
-WatchdogSec=60
+WatchdogSec=${Math.max(60, config.guardInterval * 3)}
 ExecStart=${libDir}/blocker-guard
 Restart=always
 RestartSec=3
@@ -1337,11 +1584,12 @@ __SZ_EOF__
 
 cat <<'__SZ_EOF__' > /etc/systemd/system/blocker-list-update.timer
 [Unit]
-Description=Daily SafeZone Blocklist Update
+Description=Automatic SafeZone Blocklist Update (every 12h + boot catch-up)
 
 [Timer]
 OnBootSec=2min
-OnUnitActiveSec=24h
+OnUnitActiveSec=12h
+RandomizedDelaySec=15min
 Persistent=true
 
 [Install]
@@ -1373,22 +1621,30 @@ PathChanged=/etc/opt/edge/policies/managed
 WantedBy=multi-user.target
 __SZ_EOF__
 
-echo "[8/8] Validating dnsmasq, deploying policies, enabling units, fetching lists & running audit..."
+echo "[8/8] Validating dnsmasq, enabling units, committing transaction & running initial sync..."
 "\${DNSMASQ_BIN}" --test --conf-file=/etc/dnsmasq.d/blocker-adulte.conf
 ${libDir}/blocker-apply-policies || true
 systemctl daemon-reload
+systemctl enable nftables.service 2>/dev/null || true
 systemctl enable --now blocker-resolver.service blocker-guard.service blocker-selfheal.timer blocker-list-update.timer blocker-policies.path
 systemctl restart systemd-resolved 2>/dev/null || true
-${libDir}/blocker-list-update || echo "WARN: initial list fetch failed (offline?); base rules remain active."
+
+# COMMIT POINT: all core firewall, DNS, policy & watchdog layers succeeded!
+TX_COMMITTED=1
+
+# Initial online fetch is non-fatal (offline installs remain protected by 00-base.conf;
+# blocker-list-update.timer automatically retries 2 min after boot & every 12h).
+${libDir}/blocker-list-update || echo "WARN: initial list fetch failed (offline?); base rules remain active (timer retries every 12h)."
 ${libDir}/blocker-selfheal || true
 
 echo
-echo "=== Installation complete. Running active audit: ==="
+echo "=== Installation COMMITTED atomically. Running active audit: ==="
 ${sbinDir}/blocker-audit || true
 echo
 echo "Commands:"
 echo "  sudo ${sbinDir}/blocker-audit                              # verify DNS/DNAT/DoT/DoH/Tor/IPv6/QUIC/RR64-65"
 echo "  sudo ${libDir}/blocker-list-update                         # refresh HaGeZi + OISD + StevenBlack + SafeSearch"
+echo "  sudo ${sbinDir}/blocker-edit add-domain <domain>           # instant block (remove/config requires lock)"
 echo "  sudo ${sbinDir}/blocker-lockdown-user <admin> <daily>      # remove sudo/wheel from daily account safely"
 ${isAtomic ? `echo "  sudo /usr/local/sbin/blocker-os-upgrade                    # safe rpm-ostree upgrade wrapper"` : ''}
 echo "  sudo ${sbinDir}/blocker-uninstall                          # hardened 4-phase removal"

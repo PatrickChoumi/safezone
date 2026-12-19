@@ -13,6 +13,10 @@ import {
   TOR_AUTHORITIES_IPV6,
 } from './repoData';
 
+function escapeBashDoubleQuoted(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\$/g, '\\$').replace(/`/g, '\\`');
+}
+
 export function buildBlockerConf(config: BlockerConfig): string {
   const sourceUrls = [
     ...BLOCKLIST_SOURCES.filter((s) => config.enabledSourceIds.includes(s.id)).map(
@@ -23,14 +27,14 @@ export function buildBlockerConf(config: BlockerConfig): string {
 
   return [
     '# /etc/blocker-adulte/blocker.conf (SafeZone Hardened v3)',
-    `BLOCKER_LANG="${config.lang}"`,
-    `BLOCKER_PROFILE="${config.profile}"`,
+    `BLOCKER_LANG="${escapeBashDoubleQuoted(config.lang)}"`,
+    `BLOCKER_PROFILE="${escapeBashDoubleQuoted(config.profile)}"`,
     `BLOCKER_ATOMIC_OS="${config.osFamily === 'atomic' ? 'oui' : 'non'}"`,
     `BLOCKER_MKINITCPIO_HOOK="${config.mkinitcpioHook ? 'oui' : 'non'}"`,
-    `BLOCKER_UPSTREAM_1="${config.upstream1.trim()}"`,
-    `BLOCKER_UPSTREAM_2="${config.upstream2.trim()}"`,
+    `BLOCKER_UPSTREAM_1="${escapeBashDoubleQuoted(config.upstream1.trim())}"`,
+    `BLOCKER_UPSTREAM_2="${escapeBashDoubleQuoted(config.upstream2.trim())}"`,
     `BLOCKER_GUARD_INTERVAL="${config.guardInterval}"`,
-    `BLOCKER_LOCK_HOSTS="${config.lockHosts}"`,
+    `BLOCKER_LOCK_HOSTS="${escapeBashDoubleQuoted(config.lockHosts)}"`,
     `BLOCKER_SAFESEARCH="${config.safesearch ? 'oui' : 'non'}"`,
     `BLOCKER_BLOCK_NO_SAFESEARCH_ENGINES="${config.blockNoSafeSearchEngines ? 'oui' : 'non'}"`,
     `BLOCKER_BLOCK_TUNNELS="${config.blockTunnels ? 'oui' : 'non'}"`,
@@ -40,8 +44,8 @@ export function buildBlockerConf(config: BlockerConfig): string {
     `BLOCKER_BLOCK_QUIC_GLOBAL="${config.blockQuicGlobal ? 'oui' : 'non'}"`,
     `BLOCKER_DISABLE_DEVTOOLS="${config.disableDevTools ? 'oui' : 'non'}"`,
     `BLOCKER_COOLING_OFF_HOURS="${config.coolingOffHours}"`,
-    `BLOCKER_PARTNER_SHA256="${config.partnerPasswordHash}"`,
-    `BLOCKER_LIST_SOURCES="${sourceUrls.join('\n')}"`,
+    `BLOCKER_PARTNER_SHA256="${escapeBashDoubleQuoted(config.partnerPasswordHash)}"`,
+    `BLOCKER_LIST_SOURCES="${escapeBashDoubleQuoted(sourceUrls.join('\n'))}"`,
   ].join('\n');
 }
 
@@ -311,6 +315,49 @@ ${ipv6Elements}
 }`;
 }
 
+export function buildNftablesBoot(config: BlockerConfig): string {
+  // Early-boot ruleset loaded inside initramfs/dracut/mkinitcpio BEFORE /etc/passwd is mounted.
+  // Contains ZERO meta skuid matches so nft -f always succeeds prior to pivot_root.
+  const ipv4Elements = DOH_IPV4_LIST.map((ip, i) => `            ${ip}${i < DOH_IPV4_LIST.length - 1 ? ',' : ''}`).join('\n');
+  const ipv6Elements = DOH_IPV6_LIST.map((ip, i) => `            ${ip}${i < DOH_IPV6_LIST.length - 1 ? ',' : ''}`).join('\n');
+  return `#!/usr/sbin/nft -f
+# blocker-adulte — early-boot initramfs guard (skuid-free; replaced by blocker-adulte.nft at systemd boot)
+# Installs to: /etc/nftables/blocker-adulte-boot.nft
+
+table inet blocker_adulte_boot
+delete table inet blocker_adulte_boot
+table inet blocker_adulte_boot {
+    set doh_ipv4_boot {
+        type ipv4_addr
+        flags interval
+        elements = {
+${ipv4Elements}
+        }
+    }
+
+    set doh_ipv6_boot {
+        type ipv6_addr
+        flags interval
+        elements = {
+${ipv6Elements}
+        }
+    }
+
+    chain output {
+        type filter hook output priority filter; policy accept;
+        ip daddr 127.0.0.0/8 accept
+        ip6 daddr ::1 accept
+        tcp dport 853 reject with tcp reset
+        udp dport { 853, 784, 8853 } drop
+        tcp dport 443 ip daddr @doh_ipv4_boot reject with tcp reset
+        tcp dport 443 ip6 daddr @doh_ipv6_boot reject with tcp reset
+        udp dport 443 ip daddr @doh_ipv4_boot drop
+        udp dport 443 ip6 daddr @doh_ipv6_boot drop
+        ${config.blockIpv6DnsStrict ? 'ip6 daddr != ::1 meta l4proto { tcp, udp } th dport 53 drop' : '# IPv6 strict drop disabled'}
+    }
+}`;
+}
+
 export function buildNftablesTunnels(config: BlockerConfig): string {
   const torV4 = TOR_AUTHORITIES_IPV4.map(
     (t, i) => `            ${t.ip}${i < TOR_AUTHORITIES_IPV4.length - 1 ? ',' : ''}  # ${t.name}`
@@ -351,8 +398,11 @@ ${torV6}
         ip6 daddr { ::1, fc00::/7, fe80::/10 } accept
 
         # Tor directory authorities (IPv4 + IPv6, includes both dizum IPs & maatuska v6)
-        ip daddr @tor_autorites_v4 reject with tcp reset comment "Tor directory authority v4"
-        ip6 daddr @tor_autorites_v6 reject with tcp reset comment "Tor directory authority v6"
+        # TCP gets immediate RST; UDP/other gets dropped (never use bare 'reject with tcp reset' without l4proto tcp).
+        meta l4proto tcp ip daddr @tor_autorites_v4 reject with tcp reset comment "Tor directory authority v4 TCP"
+        ip daddr @tor_autorites_v4 drop comment "Tor directory authority v4 non-TCP"
+        meta l4proto tcp ip6 daddr @tor_autorites_v6 reject with tcp reset comment "Tor directory authority v6 TCP"
+        ip6 daddr @tor_autorites_v6 drop comment "Tor directory authority v6 non-TCP"
         tcp dport { 9001, 9030, 9050, 9051, 9150, 9151 } reject with tcp reset comment "Tor relay/SOCKS ports"
 
         # Default VPN protocols
@@ -374,8 +424,10 @@ ${tailscaleRule}        udp dport 1194 drop comment "OpenVPN UDP"
         ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 } accept
         ip6 daddr { ::1, fc00::/7, fe80::/10 } accept
 
-        ip daddr @tor_autorites_v4 reject with tcp reset
-        ip6 daddr @tor_autorites_v6 reject with tcp reset
+        meta l4proto tcp ip daddr @tor_autorites_v4 reject with tcp reset
+        ip daddr @tor_autorites_v4 drop
+        meta l4proto tcp ip6 daddr @tor_autorites_v6 reject with tcp reset
+        ip6 daddr @tor_autorites_v6 drop
         udp dport { 51820, 1194, 500, 4500, 1701 } drop
 ${tailscaleRule}        tcp dport { 1194, 1723, 9001, 9030, 9050, 9150, 1080, 3128, 8080, 8118, 9040 } reject with tcp reset
         meta l4proto { esp, ah, gre } drop
@@ -503,6 +555,7 @@ export function buildAuditdRules(isAtomic = false): string {
 -w /etc/nftables.conf -p wa -k blocker-adulte-nftables
 -w /etc/sysconfig/nftables.conf -p wa -k blocker-adulte-nftables
 -w /etc/nftables/blocker-adulte.nft -p wa -k blocker-adulte-nftables
+-w /etc/nftables/blocker-adulte-boot.nft -p wa -k blocker-adulte-nftables
 -w /etc/nftables/blocker-adulte-tunnels.nft -p wa -k blocker-adulte-nftables
 -w /etc/firefox/policies -p wa -k blocker-adulte-policies
 -w /etc/opt/chrome/policies/managed -p wa -k blocker-adulte-policies
@@ -726,6 +779,7 @@ export function buildManualUninstallProcedure(config: BlockerConfig, lang: Lang)
     `  sudo sed -i '/blocker-adulte/d' ${profile.nftPersistFile}`,
     '  sudo nft delete table ip blocker_adulte_nat',
     '  sudo nft delete table inet blocker_adulte',
+    '  sudo nft delete table inet blocker_adulte_boot',
     '  sudo nft delete table inet blocker_adulte_tunnels',
     '  sudo nft delete table ip blocker_adulte_base_nat',
     '  sudo nft delete table inet blocker_adulte_base',

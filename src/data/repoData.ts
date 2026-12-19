@@ -487,7 +487,7 @@ export const OS_PROFILES: Record<OsFamily, OsProfile> = {
     pkgHook: 'systemd path unit (blocker-policies.path)',
     nftPersistFile: '/etc/sysconfig/nftables.conf',
     purgeCommand: 'dnf remove blocker-adulte',
-    userdelCommand: 'userdel blocker-adulte && sudo groupdel blocker-adulte',
+    userdelCommand: 'userdel blocker-adulte 2>/dev/null || true; groupdel blocker-adulte 2>/dev/null || true',
     testedStatusFr: 'Couche d’adaptation testée (test_portabilite.sh)',
     testedStatusEn: 'Adaptation layer tested (test_portabilite.sh)',
     packages: [
@@ -511,7 +511,7 @@ export const OS_PROFILES: Record<OsFamily, OsProfile> = {
     pkgHook: 'systemd path unit + flatpak overrides (/var/usrlocal)',
     nftPersistFile: '/etc/sysconfig/nftables.conf',
     purgeCommand: 'sudo blocker-uninstall  # uses /usr/local/sbin',
-    userdelCommand: 'userdel blocker-adulte && sudo groupdel blocker-adulte',
+    userdelCommand: 'userdel blocker-adulte 2>/dev/null || true; groupdel blocker-adulte 2>/dev/null || true',
     testedStatusFr: 'Scripts validés en syntaxe (bash -n) · non testé sur noyau Silverblue réel',
     testedStatusEn: 'Scripts syntax-validated (bash -n) · not tested on live Silverblue kernel',
     packages: [
@@ -536,7 +536,7 @@ export const OS_PROFILES: Record<OsFamily, OsProfile> = {
     pkgHook: 'pacman hook (/etc/pacman.d/hooks/95-blocker-adulte.hook) + path unit',
     nftPersistFile: '/etc/nftables.conf',
     purgeCommand: 'pacman -Rns blocker-adulte',
-    userdelCommand: 'userdel blocker-adulte && sudo groupdel blocker-adulte',
+    userdelCommand: 'userdel blocker-adulte 2>/dev/null || true; groupdel blocker-adulte 2>/dev/null || true',
     testedStatusFr: 'Couche d’adaptation testée (test_portabilite.sh)',
     testedStatusEn: 'Adaptation layer tested (test_portabilite.sh)',
     packages: [
@@ -561,7 +561,7 @@ export const OS_PROFILES: Record<OsFamily, OsProfile> = {
     pkgHook: 'systemd path unit (blocker-policies.path)',
     nftPersistFile: '/etc/nftables.conf',
     purgeCommand: 'zypper remove blocker-adulte',
-    userdelCommand: 'userdel blocker-adulte && sudo groupdel blocker-adulte',
+    userdelCommand: 'userdel blocker-adulte 2>/dev/null || true; groupdel blocker-adulte 2>/dev/null || true',
     testedStatusFr: 'Couche d’adaptation testée (test_portabilite.sh)',
     testedStatusEn: 'Adaptation layer tested (test_portabilite.sh)',
     packages: [
@@ -627,6 +627,7 @@ export const PERMANENT_LIMITS = [
 export const PROTECTED_FILES = [
   '/etc/hosts',
   '/etc/nftables/blocker-adulte.nft',
+  '/etc/nftables/blocker-adulte-boot.nft',
   '/etc/nftables/blocker-adulte-tunnels.nft',
   '/etc/dnsmasq.d/blocker-adulte.conf',
   '/etc/systemd/resolved.conf.d/blocker-adulte.conf',
@@ -655,18 +656,26 @@ export function isValidDomain(domain: string): boolean {
   return DOMAIN_REGEX.test(domain);
 }
 
-const IP_REGEX = /^([0-9]{1,3}\.){3}[0-9]{1,3}$|^[0-9a-fA-F:]+$/;
+const IPV4_REGEX = /^([0-9]{1,3}\.){3}[0-9]{1,3}$/;
 
 export function isValidIpAddress(addr: string): boolean {
   const trimmed = addr.trim();
-  if (!IP_REGEX.test(trimmed)) return false;
-  if (trimmed.includes('.')) {
+  if (IPV4_REGEX.test(trimmed)) {
     return trimmed.split('.').every((part) => {
       const n = Number(part);
       return Number.isInteger(n) && n >= 0 && n <= 255;
     });
   }
-  return true;
+  if (!trimmed.includes(':') || /[^0-9a-fA-F:]/.test(trimmed) || /:::/.test(trimmed)) {
+    return false;
+  }
+  const halves = trimmed.split('::');
+  if (halves.length > 2) return false;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves[1] ? halves[1].split(':') : [];
+  const validGroup = (g: string) => /^[0-9a-fA-F]{1,4}$/.test(g);
+  if (!left.every(validGroup) || !right.every(validGroup)) return false;
+  return halves.length === 2 ? left.length + right.length < 8 : left.length === 8;
 }
 
 export function isValidHttpsUrl(url: string): boolean {
