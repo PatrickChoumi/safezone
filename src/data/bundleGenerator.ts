@@ -42,6 +42,7 @@ set -uo pipefail
 CONF="/etc/blocker-adulte/blocker.conf"
 DEST="/var/lib/blocker-adulte/blocklists"
 OUT="\${DEST}/05-safesearch.conf"
+# shellcheck source=/dev/null
 [[ -r "\${CONF}" ]] && source "\${CONF}"
 
 case "\${BLOCKER_SAFESEARCH:-oui}" in
@@ -133,6 +134,7 @@ DEST="\${STATEDIR}/blocklists"
 WORK="$(mktemp -d)"
 trap 'rm -rf "\${WORK}"' EXIT
 
+# shellcheck source=/dev/null
 [[ -r "\${CONF}" ]] && source "\${CONF}"
 install -d -m 0755 "\${DEST}"
 
@@ -268,6 +270,7 @@ set -uo pipefail
 
 CONF="/etc/blocker-adulte/blocker.conf"
 OPTOUT="/run/blocker-adulte/uninstall-in-progress"
+# shellcheck source=/dev/null
 [[ -r "\${CONF}" ]] && source "\${CONF}"
 INTERVAL="\${BLOCKER_GUARD_INTERVAL:-15}"
 [[ "\${INTERVAL}" =~ ^[0-9]+$ && "\${INTERVAL}" -ge 5 ]] || INTERVAL=15
@@ -366,6 +369,7 @@ if [[ ! -e "\${AUTH_FLAG}" && ! -e "\${UPGRADE_FLAG}" ]]; then
     fi
 fi
 
+# shellcheck source=/dev/null
 [[ -r "\${CONF}" ]] && source "\${CONF}"
 
 # 1. Restore browser policies if deleted or emptied
@@ -443,6 +447,7 @@ UNLOCK_FILE="\${STATEDIR}/edit-unlock-request"
 AUTH_FLAG="/run/blocker-adulte/config-edit-authorized"
 LOCK_CONF="\${CONF}"
 [[ -r "\${BASEDIR}/blocker.conf" ]] && LOCK_CONF="\${BASEDIR}/blocker.conf"
+# shellcheck source=/dev/null
 [[ -r "\${LOCK_CONF}" ]] && source "\${LOCK_CONF}"
 
 COOLING_HOURS="\${BLOCKER_COOLING_OFF_HOURS:-72}"
@@ -564,6 +569,7 @@ set -uo pipefail
 CONF="/etc/blocker-adulte/blocker.conf"
 SRC="${shareDir}/policies"
 OPTOUT="/run/blocker-adulte/uninstall-in-progress"
+# shellcheck source=/dev/null
 [[ -r "\${CONF}" ]] && source "\${CONF}"
 [[ -e "\${OPTOUT}" ]] && exit 0
 
@@ -729,6 +735,7 @@ warn() { WARN=$((WARN+1)); printf '  [WARN] %s\\n' "$1"; }
 echo "=== SafeZone Hardened v3 — Active Bypass Audit ==="
 
 CONF="/etc/blocker-adulte/blocker.conf"
+# shellcheck source=/dev/null
 [[ -r "\${CONF}" ]] && source "\${CONF}"
 
 # 0. Config & personal blocklist integrity hash checks (baseline)
@@ -929,6 +936,7 @@ CONF="/etc/blocker-adulte/blocker.conf"
 BASEDIR="/var/lib/blocker-adulte/baseline"
 LOCK_CONF="\${CONF}"
 [[ -r "\${BASEDIR}/blocker.conf" ]] && LOCK_CONF="\${BASEDIR}/blocker.conf"
+# shellcheck source=/dev/null
 [[ -r "\${LOCK_CONF}" ]] && source "\${LOCK_CONF}"
 
 COOLING_HOURS="\${BLOCKER_COOLING_OFF_HOURS:-${config.coolingOffHours}}"
@@ -1119,6 +1127,7 @@ depends() { return 0; }
 install() {
     command -v nft >/dev/null 2>&1 && inst_binary "$(command -v nft)"
     [[ -f /etc/nftables/blocker-adulte-boot.nft ]] && inst_simple /etc/nftables/blocker-adulte-boot.nft
+    # shellcheck disable=SC2154
     inst_hook pre-pivot 99 "$moddir/blocker-adulte-prepivot.sh"
 }
 __SZ_EOF__
@@ -1358,7 +1367,7 @@ TX_STAGE="$(mktemp -d)"
 TX_STARTED=0
 TX_COMMITTED=0
 TX_CREATED_USER=0
-TX_INITRAMFS_TOUCHED=0
+${isAtomic ? '# On atomic OS, initramfs is not rebuilt automatically during install.' : 'TX_INITRAMFS_TOUCHED=0'}
 TX_NFT_MAIN="${profile.nftPersistFile}"
 TX_NFT_EXISTED=0
 TX_BACKUP="\${TX_STAGE}/backup"
@@ -1549,7 +1558,7 @@ grep -qF '/etc/nftables/blocker-adulte.nft' "\${NFT_MAIN}" || echo 'include "/et
 ${config.blockTunnels ? `grep -qF '/etc/nftables/blocker-adulte-tunnels.nft' "\${NFT_MAIN}" || echo 'include "/etc/nftables/blocker-adulte-tunnels.nft"' >> "\${NFT_MAIN}"` : ''}
 
 ${buildInitramfsInstallSnippet(config)}
-TX_INITRAMFS_TOUCHED=1
+${isAtomic ? '' : 'TX_INITRAMFS_TOUCHED=1'}
 
 echo "[5/8] Saving & deploying browser policy templates (native + Flatpak)..."
 cat <<'__SZ_EOF__' > ${shareDir}/policies/firefox-policies.json
