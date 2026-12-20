@@ -42,6 +42,8 @@ set -uo pipefail
 CONF="/etc/blocker-adulte/blocker.conf"
 DEST="/var/lib/blocker-adulte/blocklists"
 OUT="\${DEST}/05-safesearch.conf"
+NO_RESTART=0
+[[ "\${1:-}" == "--no-restart" ]] && NO_RESTART=1
 # shellcheck source=/dev/null
 [[ -r "\${CONF}" ]] && source "\${CONF}"
 
@@ -49,7 +51,7 @@ case "\${BLOCKER_SAFESEARCH:-oui}" in
     non|no|0)
         if [[ -e "\${OUT}" ]]; then
             rm -f "\${OUT}"
-            systemctl reload-or-restart blocker-resolver.service 2>/dev/null || true
+            [[ "\${NO_RESTART}" -eq 0 ]] && systemctl reload-or-restart blocker-resolver.service 2>/dev/null || true
         fi
         exit 0
         ;;
@@ -117,6 +119,9 @@ fi
 
 install -m 0644 "\${CAND}" "\${OUT}"
 command -v restorecon >/dev/null 2>&1 && restorecon -F "\${OUT}" >/dev/null 2>&1 || true
+if [[ "\${NO_RESTART}" -eq 0 ]] && systemctl is-active --quiet blocker-resolver.service 2>/dev/null; then
+    systemctl restart blocker-resolver.service 2>/dev/null || true
+fi
 echo "[safesearch] OK: \${OK} engine(s) locked to strict VIP."
 `;
 }
@@ -147,7 +152,7 @@ convert_to_dnsmasq() {
                     line = $0
                     sub(/\\r$/, "", line)
                     sub(/[[:space:]]*$/, "", line)
-                    if (line ~ /^(address|local)=\\/[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\\.[a-zA-Z][a-zA-Z]+\\/(#|0\\.0\\.0\\.0)?$/) {
+                    if (line ~ /^(address|local)=\\/[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\\.(xn--[a-zA-Z0-9-]+|[a-zA-Z][a-zA-Z]+)\\/(#|0\\.0\\.0\\.0)?$/) {
                         sub(/^(address|local)=\\//, "", line)
                         sub(/\\/.*$/, "", line)
                         d = tolower(line)
@@ -165,19 +170,49 @@ convert_to_dnsmasq() {
                         d=$i
                         sub(/\\r$/, "", d)
                         if (d ~ /^#/) break
-                        if (d == "localhost" || d == "broadcasthost" || d ~ /^0\\.0\\.0\\.0/ || d ~ /^127\\./) continue
-                        if (d ~ /^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*\\.[a-zA-Z][a-zA-Z]+$/) {
-                            print "address=/" tolower(d) "/#"
+                        if (d == "localhost" || d == "localhost.localdomain" || d == "broadcasthost" || d ~ /^0\\.0\\.0\\.0/ || d ~ /^127\\./) continue
+                        if (d ~ /^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\\.(xn--[a-zA-Z0-9-]+|[a-zA-Z][a-zA-Z]+)$/) {
+                            d = tolower(d)
+                            if (!index(d, "..") && d !~ /-\\./ && d !~ /\\.-/) {
+                                print "address=/" d "/#"
+                            }
                         }
                     }
                 }
             ' "\${infile}"
             ;;
         adblock)
-            tr -d '\\r' < "\${infile}" | sed -nE 's/^\\|\\|([a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\\.[a-zA-Z]{2,})\\^.*/address=\\/\\1\\/#/p' | tr 'A-Z' 'a-z'
+            awk '
+                {
+                    line = $0
+                    sub(/\\r$/, "", line)
+                    sub(/[[:space:]]*$/, "", line)
+                    if (line ~ /^\\|\\|[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\\.(xn--[a-zA-Z0-9-]+|[a-zA-Z][a-zA-Z]+)\\^(\\$(important|all))?$/) {
+                        sub(/^\\|\\|/, "", line)
+                        sub(/\\^.*$/, "", line)
+                        d = tolower(line)
+                        if (!index(d, "..") && d !~ /-\\./ && d !~ /\\.-/) {
+                            print "address=/" d "/#"
+                        }
+                    }
+                }
+            ' "\${infile}"
             ;;
         domainswild2)
-            tr -d '\\r' < "\${infile}" | sed -nE 's/^(\\*\\.)?([a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\\.[a-zA-Z]{2,})$/address=\\/\\2\\/#/p' | tr 'A-Z' 'a-z'
+            awk '
+                {
+                    line = $0
+                    sub(/\\r$/, "", line)
+                    sub(/[[:space:]]*$/, "", line)
+                    if (line ~ /^(\\*\\.)?[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\\.(xn--[a-zA-Z0-9-]+|[a-zA-Z][a-zA-Z]+)$/) {
+                        sub(/^\\*\\./, "", line)
+                        d = tolower(line)
+                        if (!index(d, "..") && d !~ /-\\./ && d !~ /\\.-/) {
+                            print "address=/" d "/#"
+                        }
+                    }
+                }
+            ' "\${infile}"
             ;;
         *)
             convert_to_dnsmasq dnsmasq "\${infile}"
@@ -220,6 +255,13 @@ fi
 
 TARGET="\${DEST}/20-combined.conf"
 BACKUP="\${WORK}/prev.conf"
+SS_TARGET="\${DEST}/05-safesearch.conf"
+SS_BACKUP="\${WORK}/prev-safesearch.conf"
+SS_EXISTED=0
+if [[ -f "\${SS_TARGET}" ]]; then
+    SS_EXISTED=1
+    cp -a "\${SS_TARGET}" "\${SS_BACKUP}"
+fi
 if [[ -f "\${TARGET}" ]]; then
     PREV_COUNT="$(wc -l < "\${TARGET}" | tr -d ' ')"
     if [[ "\${PREV_COUNT}" -ge 500 && "\${BLOCKER_FORCE_LIST_UPDATE:-0}" != "1" ]]; then
@@ -242,7 +284,7 @@ fi
 
 install -m 0644 "\${OUT}" "\${TARGET}"
 command -v restorecon >/dev/null 2>&1 && restorecon -F "\${TARGET}" >/dev/null 2>&1 || true
-${libDir}/blocker-safesearch || echo "[list-update] WARN: SafeSearch refresh failed; keeping previous." >&2
+${libDir}/blocker-safesearch --no-restart || echo "[list-update] WARN: SafeSearch refresh failed; keeping previous." >&2
 
 if systemctl is-active --quiet blocker-resolver.service 2>/dev/null; then
     if ! systemctl restart blocker-resolver.service; then
@@ -250,8 +292,13 @@ if systemctl is-active --quiet blocker-resolver.service 2>/dev/null; then
         logger -t blocker-adulte "ERROR: resolver restart failed after list-update; rolling back" 2>/dev/null || true
         if [[ -f "\${BACKUP}" ]]; then
             install -m 0644 "\${BACKUP}" "\${TARGET}"
-            systemctl restart blocker-resolver.service || true
         fi
+        if [[ "\${SS_EXISTED}" -eq 1 && -f "\${SS_BACKUP}" ]]; then
+            install -m 0644 "\${SS_BACKUP}" "\${SS_TARGET}"
+        elif [[ "\${SS_EXISTED}" -eq 0 ]]; then
+            rm -f "\${SS_TARGET}"
+        fi
+        systemctl restart blocker-resolver.service || true
         exit 1
     fi
 fi
@@ -280,6 +327,17 @@ if [[ -n "\${WATCHDOG_USEC:-}" && "\${WATCHDOG_USEC}" =~ ^[0-9]+$ ]]; then
         INTERVAL="\${WD_HALF}"
     fi
 fi
+
+nft_table_has_rules() {
+    local family="$1" name="$2" out=""
+    out="$(nft list table "\${family}" "\${name}" 2>/dev/null)" || return 1
+    case "\${family}:\${name}" in
+        ip:blocker_adulte_nat) printf '%s\\n' "\${out}" | grep -qE 'redirect to :53' ;;
+        inet:blocker_adulte) printf '%s\\n' "\${out}" | grep -qE '(reject|drop)' ;;
+        inet:blocker_adulte_tunnels) printf '%s\\n' "\${out}" | grep -qE '(reject|drop)' ;;
+        *) [[ -n "\${out}" ]] ;;
+    esac
+}
 
 notify_watchdog() {
     if command -v systemd-notify >/dev/null 2>&1 && [[ -n "\${WATCHDOG_USEC:-}" ]]; then
@@ -311,16 +369,21 @@ while true; do
     if ! systemctl is-active --quiet blocker-resolver.service 2>/dev/null; then
         logger -t blocker-adulte "REPAIR: blocker-resolver.service inactive, restarting"
         systemctl start blocker-resolver.service 2>/dev/null || true
+    elif command -v dig >/dev/null 2>&1; then
+        if ! dig +short +time=2 +tries=1 @127.0.0.1 dns.google >/dev/null 2>&1; then
+            logger -t blocker-adulte "REPAIR: blocker-resolver.service unresponsive to DNS probe, restarting"
+            systemctl restart blocker-resolver.service 2>/dev/null || true
+        fi
     fi
 
-    if ! nft list table ip blocker_adulte_nat >/dev/null 2>&1 || ! nft list table inet blocker_adulte >/dev/null 2>&1; then
-        logger -t blocker-adulte "REPAIR: nftables DNS/DoH rules missing, reloading"
+    if ! nft_table_has_rules ip blocker_adulte_nat || ! nft_table_has_rules inet blocker_adulte; then
+        logger -t blocker-adulte "REPAIR: nftables DNS/DoH rules missing or flushed, reloading"
         nft -f /etc/nftables/blocker-adulte.nft 2>/dev/null || true
     fi
 
-    if [[ "\${BLOCKER_BLOCK_TUNNELS:-oui}" = "oui" ]] && ! nft list table inet blocker_adulte_tunnels >/dev/null 2>&1; then
+    if [[ "\${BLOCKER_BLOCK_TUNNELS:-oui}" = "oui" ]] && ! nft_table_has_rules inet blocker_adulte_tunnels; then
         if [[ -f /etc/nftables/blocker-adulte-tunnels.nft ]]; then
-            logger -t blocker-adulte "REPAIR: nftables tunnel rules missing, reloading"
+            logger -t blocker-adulte "REPAIR: nftables tunnel rules missing or flushed, reloading"
             nft -f /etc/nftables/blocker-adulte-tunnels.nft 2>/dev/null || true
         fi
     fi
@@ -375,12 +438,22 @@ fi
 # 1. Restore browser policies if deleted or emptied
 ${libDir}/blocker-apply-policies || true
 
-# 2. Reload nftables if missing
-if ! nft list table ip blocker_adulte_nat >/dev/null 2>&1 || ! nft list table inet blocker_adulte >/dev/null 2>&1; then
+# 2. Reload nftables if missing or flushed
+nft_table_has_rules() {
+    local family="$1" name="$2" out=""
+    out="$(nft list table "\${family}" "\${name}" 2>/dev/null)" || return 1
+    case "\${family}:\${name}" in
+        ip:blocker_adulte_nat) printf '%s\\n' "\${out}" | grep -qE 'redirect to :53' ;;
+        inet:blocker_adulte) printf '%s\\n' "\${out}" | grep -qE '(reject|drop)' ;;
+        inet:blocker_adulte_tunnels) printf '%s\\n' "\${out}" | grep -qE '(reject|drop)' ;;
+        *) [[ -n "\${out}" ]] ;;
+    esac
+}
+if ! nft_table_has_rules ip blocker_adulte_nat || ! nft_table_has_rules inet blocker_adulte; then
     logger -t blocker-adulte "REPAIR: reloading nftables DNS/DoH rules"
     nft -f /etc/nftables/blocker-adulte.nft 2>/dev/null || true
 fi
-if [[ "\${BLOCKER_BLOCK_TUNNELS:-oui}" = "oui" ]] && ! nft list table inet blocker_adulte_tunnels >/dev/null 2>&1; then
+if [[ "\${BLOCKER_BLOCK_TUNNELS:-oui}" = "oui" ]] && ! nft_table_has_rules inet blocker_adulte_tunnels; then
     logger -t blocker-adulte "REPAIR: reloading nftables Tor/VPN tunnel rules"
     nft -f /etc/nftables/blocker-adulte-tunnels.nft 2>/dev/null || true
 fi
@@ -418,6 +491,7 @@ fi
 if command -v chattr >/dev/null 2>&1 && [[ "\${BLOCKER_ATOMIC_OS:-non}" != "oui" ]]; then
     for f in /etc/nftables/blocker-adulte.nft /etc/nftables/blocker-adulte-boot.nft /etc/nftables/blocker-adulte-tunnels.nft \
              /etc/dnsmasq.d/blocker-adulte.conf /etc/systemd/resolved.conf.d/blocker-adulte.conf \
+             /etc/NetworkManager/dispatcher.d/90-blocker-adulte \
              /etc/firefox/policies/policies.json /etc/opt/chrome/policies/managed/blocker-adulte.json \
              /etc/chromium/policies/managed/blocker-adulte.json /etc/opt/chromium/policies/managed/blocker-adulte.json \
              /etc/brave/policies/managed/blocker-adulte.json /etc/opt/edge/policies/managed/blocker-adulte.json; do
@@ -450,9 +524,17 @@ LOCK_CONF="\${CONF}"
 # shellcheck source=/dev/null
 [[ -r "\${LOCK_CONF}" ]] && source "\${LOCK_CONF}"
 
-COOLING_HOURS="\${BLOCKER_COOLING_OFF_HOURS:-72}"
+if [[ -n "\${BLOCKER_COOLING_OFF_HOURS+x}" ]]; then
+    COOLING_HOURS="\${BLOCKER_COOLING_OFF_HOURS}"
+else
+    COOLING_HOURS="72"
+fi
 [[ "\${COOLING_HOURS}" =~ ^[0-9]+$ ]] || COOLING_HOURS=72
-PARTNER_HASH="\${BLOCKER_PARTNER_SHA256:-}"
+if [[ -n "\${BLOCKER_PARTNER_SHA256+x}" ]]; then
+    PARTNER_HASH="\${BLOCKER_PARTNER_SHA256}"
+else
+    PARTNER_HASH=""
+fi
 
 require_locks() {
     if [[ -n "\${PARTNER_HASH}" ]]; then
@@ -507,14 +589,14 @@ refresh_all_baseline() {
 }
 
 valid_domain() {
-    [[ "$1" =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)+$ ]]
+    [[ "$1" =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*\\.(xn--[a-zA-Z0-9-]+|[a-zA-Z]{2,})$ ]]
 }
 
 cmd="\${1:-}"
 arg="\${2:-}"
 case "\${cmd}" in
     add-domain)
-        d="$(printf '%s' "\${arg}" | tr 'A-Z' 'a-z' | sed -E 's|^https?://||; s|/.*$||; s|^www\\.||')"
+        d="$(printf '%s' "\${arg}" | tr 'A-Z' 'a-z' | sed -E 's|^https?://||; s|/.*$||; s|:[0-9]+$||; s|\\.+$||; s|^www\\.||')"
         if [[ -z "\${d}" ]] || ! valid_domain "\${d}"; then
             echo "ERROR: invalid domain '\${arg}'." >&2
             exit 1
@@ -530,7 +612,7 @@ case "\${cmd}" in
         echo "OK: blocked \${d} immediately and updated 50-perso.conf baseline."
         ;;
     remove-domain)
-        d="$(printf '%s' "\${arg}" | tr 'A-Z' 'a-z' | sed -E 's|^https?://||; s|/.*$||; s|^www\\.||')"
+        d="$(printf '%s' "\${arg}" | tr 'A-Z' 'a-z' | sed -E 's|^https?://||; s|/.*$||; s|:[0-9]+$||; s|\\.+$||; s|^www\\.||')"
         if [[ -z "\${d}" ]] || ! valid_domain "\${d}"; then
             echo "ERROR: invalid domain '\${arg}'." >&2
             exit 1
@@ -545,9 +627,14 @@ case "\${cmd}" in
         ;;
     commit-config)
         require_locks
+        if [[ ! -f "\${CONF}" ]] || ! bash -n "\${CONF}"; then
+            echo "ERROR: \${CONF} is missing or has invalid shell syntax. Baseline unchanged." >&2
+            exit 1
+        fi
         rm -f "\${UNLOCK_FILE}" "\${AUTH_FLAG}"
         refresh_all_baseline
-        echo "OK: current blocker.conf saved as new baseline."
+        systemctl restart blocker-resolver.service blocker-guard.service 2>/dev/null || true
+        echo "OK: validated blocker.conf saved as new baseline and services restarted."
         ;;
     *)
         echo "Usage:"
@@ -573,6 +660,16 @@ OPTOUT="/run/blocker-adulte/uninstall-in-progress"
 [[ -r "\${CONF}" ]] && source "\${CONF}"
 [[ -e "\${OPTOUT}" ]] && exit 0
 
+if [[ -n "\${BLOCKER_BROWSERS+x}" ]]; then
+    ENABLED_BROWSERS=",\${BLOCKER_BROWSERS},"
+else
+    ENABLED_BROWSERS=",firefox,chrome,chromium,brave,edge,"
+fi
+
+browser_enabled() {
+    [[ "\${ENABLED_BROWSERS}" == *",$1,"* ]]
+}
+
 deploy() {
     local src="$1" dir="$2" name="$3"
     [[ -s "\${src}" ]] || return 0
@@ -588,41 +685,26 @@ deploy() {
     fi
 }
 
-deploy "\${SRC}/firefox-policies.json"  /etc/firefox/policies              policies.json
-deploy "\${SRC}/chrome-policies.json"   /etc/opt/chrome/policies/managed   blocker-adulte.json
-deploy "\${SRC}/chromium-policies.json" /etc/chromium/policies/managed     blocker-adulte.json
-deploy "\${SRC}/chromium-policies.json" /etc/opt/chromium/policies/managed blocker-adulte.json
-deploy "\${SRC}/brave-policies.json"    /etc/brave/policies/managed        blocker-adulte.json
-deploy "\${SRC}/edge-policies.json"     /etc/opt/edge/policies/managed     blocker-adulte.json
-
-# Flatpak browser sandbox overrides (read-only host mounts + per-user fallback)
-if command -v flatpak >/dev/null 2>&1; then
-    flatpak override --system --filesystem=/etc/firefox/policies:ro org.mozilla.firefox 2>/dev/null || true
-    flatpak override --system --filesystem=/etc/opt/chrome/policies:ro com.google.Chrome 2>/dev/null || true
-    flatpak override --system --filesystem=/etc/chromium/policies:ro org.chromium.Chromium 2>/dev/null || true
-    flatpak override --system --filesystem=/etc/brave/policies:ro com.brave.Browser 2>/dev/null || true
-    flatpak override --system --filesystem=/etc/opt/edge/policies:ro com.microsoft.Edge 2>/dev/null || true
-    for home in /home/*; do
-        [[ -d "\${home}" ]] || continue
-        user_name="$(basename "\${home}")"
-        if [[ -d "\${home}/.var/app/org.mozilla.firefox" ]]; then
-            install -d -m 0755 "\${home}/.var/app/org.mozilla.firefox/.mozilla/firefox"
-            install -m 0644 "\${SRC}/firefox-policies.json" "\${home}/.var/app/org.mozilla.firefox/.mozilla/firefox/policies.json"
-            chown "\${user_name}:" "\${home}/.var/app/org.mozilla.firefox/.mozilla/firefox/policies.json" 2>/dev/null || true
-        fi
-        for pair in \
-            "com.google.Chrome|config/google-chrome/policies/managed|chrome-policies.json" \
-            "org.chromium.Chromium|config/chromium/policies/managed|chromium-policies.json" \
-            "com.brave.Browser|config/brave/policies/managed|brave-policies.json" \
-            "com.microsoft.Edge|config/microsoft-edge/policies/managed|edge-policies.json"; do
-            IFS='|' read -r app_id rel_dir tpl <<< "\${pair}"
-            if [[ -d "\${home}/.var/app/\${app_id}" ]]; then
-                install -d -m 0755 "\${home}/.var/app/\${app_id}/\${rel_dir}"
-                install -m 0644 "\${SRC}/\${tpl}" "\${home}/.var/app/\${app_id}/\${rel_dir}/blocker-adulte.json"
-                chown "\${user_name}:" "\${home}/.var/app/\${app_id}/\${rel_dir}/blocker-adulte.json" 2>/dev/null || true
-            fi
-        done
-    done
+if browser_enabled firefox; then
+    deploy "\${SRC}/firefox-policies.json" /etc/firefox/policies policies.json
+    command -v flatpak >/dev/null 2>&1 && flatpak override --system --filesystem=/etc/firefox/policies:ro org.mozilla.firefox 2>/dev/null || true
+fi
+if browser_enabled chrome; then
+    deploy "\${SRC}/chrome-policies.json" /etc/opt/chrome/policies/managed blocker-adulte.json
+    command -v flatpak >/dev/null 2>&1 && flatpak override --system --filesystem=/etc/opt/chrome/policies:ro com.google.Chrome 2>/dev/null || true
+fi
+if browser_enabled chromium; then
+    deploy "\${SRC}/chromium-policies.json" /etc/chromium/policies/managed blocker-adulte.json
+    deploy "\${SRC}/chromium-policies.json" /etc/opt/chromium/policies/managed blocker-adulte.json
+    command -v flatpak >/dev/null 2>&1 && flatpak override --system --filesystem=/etc/chromium/policies:ro org.chromium.Chromium 2>/dev/null || true
+fi
+if browser_enabled brave; then
+    deploy "\${SRC}/brave-policies.json" /etc/brave/policies/managed blocker-adulte.json
+    command -v flatpak >/dev/null 2>&1 && flatpak override --system --filesystem=/etc/brave/policies:ro com.brave.Browser 2>/dev/null || true
+fi
+if browser_enabled edge; then
+    deploy "\${SRC}/edge-policies.json" /etc/opt/edge/policies/managed blocker-adulte.json
+    command -v flatpak >/dev/null 2>&1 && flatpak override --system --filesystem=/etc/opt/edge/policies:ro com.microsoft.Edge 2>/dev/null || true
 fi
 `;
 }
@@ -773,44 +855,68 @@ done
 # 2. DNS block, RR 64/65 suppression, port 53 hijack, systemd-resolved stub & SafeSearch
 if command -v dig >/dev/null 2>&1; then
     for d in dns.google cloudflare-dns.com unfiltered.adguard-dns.com nordvpn.com torproject.org; do
-        ans="$(dig +short +time=3 +tries=1 @127.0.0.1 "\${d}" 2>/dev/null | head -1)"
-        case "\${ans}" in
-            0.0.0.0|::|"") ok "DNS blocked: \${d} -> \${ans:-NXDOMAIN}" ;;
-            *) fail "DNS LEAK: \${d} resolved to \${ans}" ;;
-        esac
+        rc=0
+        raw_ans="$(dig +short +time=3 +tries=1 @127.0.0.1 "\${d}" 2>/dev/null)" || rc=$?
+        ans="$(printf '%s\\n' "\${raw_ans}" | head -n 1)"
+        if [[ "\${rc}" -ne 0 ]]; then
+            fail "DNS ERROR (@127.0.0.1 \${d}): dig exited \${rc}"
+        else
+            case "\${ans}" in
+                0.0.0.0|::|"") ok "DNS blocked: \${d} -> \${ans:-NXDOMAIN}" ;;
+                *) fail "DNS LEAK: \${d} resolved to \${ans}" ;;
+            esac
+        fi
     done
 
     if systemctl is-active --quiet systemd-resolved 2>/dev/null; then
-        ans="$(dig +short +time=3 +tries=1 @127.0.0.53 dns.google 2>/dev/null | head -1)"
-        case "\${ans}" in
-            0.0.0.0|::|"") ok "systemd-resolved stub routes through blocker (@127.0.0.53)" ;;
-            *) fail "systemd-resolved stub LEAK: @127.0.0.53 dns.google -> \${ans}" ;;
-        esac
+        rc=0
+        raw_ans="$(dig +short +time=3 +tries=1 @127.0.0.53 dns.google 2>/dev/null)" || rc=$?
+        ans="$(printf '%s\\n' "\${raw_ans}" | head -n 1)"
+        if [[ "\${rc}" -ne 0 ]]; then
+            fail "DNS ERROR (@127.0.0.53 dns.google): dig exited \${rc}"
+        else
+            case "\${ans}" in
+                0.0.0.0|::|"") ok "systemd-resolved stub routes through blocker (@127.0.0.53)" ;;
+                *) fail "systemd-resolved stub LEAK: @127.0.0.53 dns.google -> \${ans}" ;;
+            esac
+        fi
     fi
 
     for rr in 64 65; do
-        ans="$(dig +short +time=2 +tries=1 -t TYPE\${rr} @127.0.0.1 www.google.com 2>/dev/null | head -1)"
-        if [[ -z "\${ans}" ]]; then
+        rc=0
+        raw_ans="$(dig +short +time=2 +tries=1 -t TYPE\${rr} @127.0.0.1 www.google.com 2>/dev/null)" || rc=$?
+        ans="$(printf '%s\\n' "\${raw_ans}" | head -n 1)"
+        if [[ "\${rc}" -ne 0 ]]; then
+            fail "RR TYPE\${rr} query FAILED (dig exited \${rc})"
+        elif [[ -z "\${ans}" ]]; then
             ok "RR TYPE\${rr} (SVCB/HTTPS) suppressed"
         else
             warn "RR TYPE\${rr} returned data: \${ans}"
         fi
     done
 
-    ans="$(dig +short +time=3 +tries=1 @8.8.8.8 dns.google 2>/dev/null | head -1)"
-    case "\${ans}" in
-        0.0.0.0|::|"") ok "Port 53 DNAT hijack active (@8.8.8.8 dns.google blocked)" ;;
-        *) fail "Port 53 bypass succeeded: @8.8.8.8 dns.google -> \${ans}" ;;
-    esac
+    rc=0
+    raw_ans="$(dig +short +time=3 +tries=1 @8.8.8.8 dns.google 2>/dev/null)" || rc=$?
+    ans="$(printf '%s\\n' "\${raw_ans}" | head -n 1)"
+    if [[ "\${rc}" -ne 0 ]]; then
+        fail "DNS ERROR (@8.8.8.8 dns.google): dig exited \${rc}"
+    else
+        case "\${ans}" in
+            0.0.0.0|::|"") ok "Port 53 DNAT hijack active (@8.8.8.8 dns.google blocked)" ;;
+            *) fail "Port 53 bypass succeeded: @8.8.8.8 dns.google -> \${ans}" ;;
+        esac
+    fi
 
     if [[ "\${BLOCKER_SAFESEARCH:-oui}" = "oui" ]]; then
         for d in www.google.com www.youtube.com www.bing.com duckduckgo.com; do
-            ans="$(dig +short +time=2 +tries=1 @127.0.0.1 "\${d}" 2>/dev/null | grep -E '^[0-9.]+$' | sort | head -1)"
-            expected="$(grep "^address=/\${d}/" /var/lib/blocker-adulte/blocklists/05-safesearch.conf 2>/dev/null | sed 's|.*/||' | grep -E '^[0-9.]+$' | sort | head -1)"
-            if [[ -n "\${ans}" && -n "\${expected}" && "\${ans}" == "\${expected}" ]]; then
+            rc=0
+            raw_ans="$(dig +short +time=2 +tries=1 @127.0.0.1 "\${d}" 2>/dev/null)" || rc=$?
+            ans="$(printf '%s\\n' "\${raw_ans}" | grep -E '^[0-9.]+$' | sort | head -n 1)"
+            expected="$(grep "^address=/\${d}/" /var/lib/blocker-adulte/blocklists/05-safesearch.conf 2>/dev/null | sed 's|.*/||' | grep -E '^[0-9.]+$' | sort | head -n 1)"
+            if [[ "\${rc}" -eq 0 && -n "\${ans}" && -n "\${expected}" && "\${ans}" == "\${expected}" ]]; then
                 ok "SafeSearch enforced: \${d} -> \${ans}"
             else
-                fail "SafeSearch mismatch: \${d} got=\${ans:-none} expected=\${expected:-none}"
+                fail "SafeSearch mismatch: \${d} rc=\${rc} got=\${ans:-none} expected=\${expected:-none}"
             fi
         done
     else
@@ -820,15 +926,25 @@ else
     warn "dig not installed — skipped live DNS queries"
 fi
 
-# 3. nftables tables (fixed v3: no ip6 nat drop table; all drops live in inet blocker_adulte)
+# 3. nftables tables (verify rules actually exist, catching flushed/empty tables)
 if command -v nft >/dev/null 2>&1; then
+    nft_table_has_rules() {
+        local family="$1" name="$2" out=""
+        out="$(nft list table "\${family}" "\${name}" 2>/dev/null)" || return 1
+        case "\${family}:\${name}" in
+            ip:blocker_adulte_nat) printf '%s\\n' "\${out}" | grep -qE 'redirect to :53' ;;
+            inet:blocker_adulte) printf '%s\\n' "\${out}" | grep -qE '(reject|drop)' ;;
+            inet:blocker_adulte_tunnels) printf '%s\\n' "\${out}" | grep -qE '(reject|drop)' ;;
+            *) [[ -n "\${out}" ]] ;;
+        esac
+    }
     NFT_TABLES=("ip blocker_adulte_nat" "inet blocker_adulte")
     if [[ "\${BLOCKER_BLOCK_TUNNELS:-oui}" = "oui" ]]; then
         NFT_TABLES+=("inet blocker_adulte_tunnels")
     fi
     for tbl in "\${NFT_TABLES[@]}"; do
-        # shellcheck disable=SC2086
-        if nft list table \${tbl} >/dev/null 2>&1; then
+        fam="\${tbl%% *}"; tname="\${tbl#* }"
+        if nft_table_has_rules "\${fam}" "\${tname}"; then
             ok "nftables table loaded: \${tbl}"
         else
             fail "nftables table MISSING: \${tbl}"
@@ -850,16 +966,25 @@ if command -v timeout >/dev/null 2>&1; then
     done
 fi
 
-# 5. Browser policies (host + Flatpak note)
-for f in /etc/firefox/policies/policies.json \
-         /etc/opt/chrome/policies/managed/blocker-adulte.json \
-         /etc/chromium/policies/managed/blocker-adulte.json \
-         /etc/brave/policies/managed/blocker-adulte.json \
-         /etc/opt/edge/policies/managed/blocker-adulte.json; do
-    if [[ -s "\${f}" ]]; then ok "Policy present: \${f}"; else warn "Policy absent: \${f}"; fi
+# 5. Browser policies (respect BLOCKER_BROWSERS if configured)
+if [[ -n "\${BLOCKER_BROWSERS+x}" ]]; then
+    ENABLED_BROWSERS=",\${BLOCKER_BROWSERS},"
+else
+    ENABLED_BROWSERS=",firefox,chrome,chromium,brave,edge,"
+fi
+for entry in \
+    "firefox|/etc/firefox/policies/policies.json" \
+    "chrome|/etc/opt/chrome/policies/managed/blocker-adulte.json" \
+    "chromium|/etc/chromium/policies/managed/blocker-adulte.json" \
+    "brave|/etc/brave/policies/managed/blocker-adulte.json" \
+    "edge|/etc/opt/edge/policies/managed/blocker-adulte.json"; do
+    b="\${entry%%|*}"; f="\${entry#*|}"
+    if [[ "\${ENABLED_BROWSERS}" == *",\${b},"* ]]; then
+        if [[ -s "\${f}" ]]; then ok "Policy present: \${f}"; else warn "Policy absent: \${f}"; fi
+    fi
 done
 
-if command -v flatpak >/dev/null 2>&1; then
+if command -v flatpak >/dev/null 2>&1 && [[ "\${ENABLED_BROWSERS}" == *",firefox,"* ]]; then
     if flatpak override --system --show org.mozilla.firefox 2>/dev/null | grep -q '/etc/firefox/policies'; then
         ok "Flatpak Firefox override active"
     else
@@ -868,7 +993,7 @@ if command -v flatpak >/dev/null 2>&1; then
 fi
 
 # 5b. Unmanaged browser & Tor launcher detection (bypass risk!)
-for bin in torbrowser-launcher tor opera vivaldi vivaldi-stable librewolf waterfox zen-browser falkon midori floorp; do
+for bin in torbrowser-launcher tor opera vivaldi vivaldi-stable librewolf waterfox zen-browser falkon midori floorp epiphany qutebrowser konqueror; do
     if command -v "\${bin}" >/dev/null 2>&1; then
         warn "Unmanaged browser/Tor binary detected: \${bin} (no policy lock; block via OpenSnitch/remove)"
     fi
@@ -939,12 +1064,21 @@ LOCK_CONF="\${CONF}"
 # shellcheck source=/dev/null
 [[ -r "\${LOCK_CONF}" ]] && source "\${LOCK_CONF}"
 
-COOLING_HOURS="\${BLOCKER_COOLING_OFF_HOURS:-${config.coolingOffHours}}"
+if [[ -n "\${BLOCKER_COOLING_OFF_HOURS+x}" ]]; then
+    COOLING_HOURS="\${BLOCKER_COOLING_OFF_HOURS}"
+else
+    COOLING_HOURS="${config.coolingOffHours}"
+fi
 [[ "\${COOLING_HOURS}" =~ ^[0-9]+$ ]] || COOLING_HOURS=${Math.max(0, config.coolingOffHours)}
-PARTNER_HASH="\${BLOCKER_PARTNER_SHA256:-${config.partnerPasswordHash}}"
+if [[ -n "\${BLOCKER_PARTNER_SHA256+x}" ]]; then
+    PARTNER_HASH="\${BLOCKER_PARTNER_SHA256}"
+else
+    PARTNER_HASH="${config.partnerPasswordHash}"
+fi
 UNLOCK_FILE="/var/lib/blocker-adulte/unlock-request"
 RUNDIR="/run/blocker-adulte"
 OPTOUT="\${RUNDIR}/uninstall-in-progress"
+PHASE2_FLAG="\${RUNDIR}/phase2-done"
 TOKDIR="\${RUNDIR}/tokens"
 
 check_locks() {
@@ -996,10 +1130,35 @@ gen_token() {
 
 phase="\${1:-}"
 token="\${2:-}"
-if [[ -z "\${phase}" ]]; then
-    echo "Usage: sudo blocker-uninstall <1|2|3|4> [TOKEN]"
-    exit 1
-fi
+case "\${phase}" in
+    1|2|3|4) ;;
+    *)
+        echo "Usage: sudo blocker-uninstall <1|2|3|4> [TOKEN]" >&2
+        exit 1
+        ;;
+esac
+
+# Enforce strict phase order 1 -> 2 -> 3 -> 4
+case "\${phase}" in
+    2)
+        if [[ ! -e "\${OPTOUT}" ]]; then
+            echo "ERROR: Run phase 1 before phase 2." >&2
+            exit 1
+        fi
+        ;;
+    3)
+        if [[ ! -e "\${PHASE2_FLAG}" ]]; then
+            echo "ERROR: Run phase 2 before phase 3." >&2
+            exit 1
+        fi
+        ;;
+    4)
+        if [[ -d ${libDir} || -d /etc/blocker-adulte ]]; then
+            echo "ERROR: Run phase 3 before phase 4." >&2
+            exit 1
+        fi
+        ;;
+esac
 
 check_locks
 
@@ -1033,6 +1192,8 @@ case "\${phase}" in
                  /etc/brave/policies/managed/blocker-adulte.json /etc/opt/edge/policies/managed/blocker-adulte.json; do
             [[ -e "\${f}" ]] && chattr -i "\${f}" 2>/dev/null || true
         done
+        install -d -m 0755 "\${RUNDIR}"
+        date -Is > "\${PHASE2_FLAG}"
         echo "Phase 2 done (immutability lifted)."
         ;;
     3)
@@ -1046,6 +1207,15 @@ case "\${phase}" in
             flatpak override --system --nofilesystem=/etc/brave/policies com.brave.Browser 2>/dev/null || true
             flatpak override --system --nofilesystem=/etc/opt/edge/policies com.microsoft.Edge 2>/dev/null || true
         fi
+        # Clean up any legacy per-user Flatpak policy copies created by older versions
+        for home in /home/*; do
+            [[ -d "\${home}" ]] || continue
+            rm -f "\${home}/.var/app/org.mozilla.firefox/.mozilla/firefox/policies.json" \
+                  "\${home}/.var/app/com.google.Chrome/config/google-chrome/policies/managed/blocker-adulte.json" \
+                  "\${home}/.var/app/org.chromium.Chromium/config/chromium/policies/managed/blocker-adulte.json" \
+                  "\${home}/.var/app/com.brave.Browser/config/brave/policies/managed/blocker-adulte.json" \
+                  "\${home}/.var/app/com.microsoft.Edge/config/microsoft-edge/policies/managed/blocker-adulte.json"
+        done
         rm -rf ${libDir} ${shareDir} /etc/blocker-adulte \
                /etc/dnsmasq.d/blocker-adulte.conf /etc/nftables/blocker-adulte.nft \
                /etc/nftables/blocker-adulte-tunnels.nft /etc/nftables/blocker-adulte-boot.nft \
@@ -1068,6 +1238,10 @@ case "\${phase}" in
         rm -rf /etc/initramfs-tools/hooks/blocker-adulte /etc/initramfs-tools/scripts/init-bottom/blocker-adulte \
                /usr/lib/dracut/modules.d/99blocker-adulte \
                /etc/initcpio/install/blocker-adulte /etc/initcpio/hooks/blocker-adulte
+        if [[ -f /etc/mkinitcpio.conf.avant-blocker-adulte ]]; then
+            cp -a /etc/mkinitcpio.conf.avant-blocker-adulte /etc/mkinitcpio.conf
+            rm -f /etc/mkinitcpio.conf.avant-blocker-adulte
+        fi
         ${isAtomic ? '# On atomic OS, leave initramfs rebuild manual (rpm-ostree initramfs --disable if enabled)' : `${profile.initramfsRebuild} 2>/dev/null || true`}
         command -v augenrules >/dev/null 2>&1 && augenrules --load || true
         rm -rf /var/lib/blocker-adulte "\${RUNDIR}" ${sbinDir}/blocker-audit ${sbinDir}/blocker-edit ${sbinDir}/blocker-os-upgrade ${sbinDir}/blocker-lockdown-user
@@ -1091,6 +1265,9 @@ prereqs() { echo "$PREREQ"; }
 case "\${1:-}" in prereqs) prereqs; exit 0 ;; esac
 . /usr/share/initramfs-tools/hook-functions
 command -v nft >/dev/null 2>&1 && copy_exec "$(command -v nft)" /sbin
+for mod in nf_tables nf_nat nft_chain_nat nft_reject nft_reject_inet nf_reject_ipv4 nf_reject_ipv6 nft_compat; do
+    manual_add_modules "$mod" 2>/dev/null || true
+done
 [ -f /etc/nftables/blocker-adulte-boot.nft ] && copy_file config /etc/nftables/blocker-adulte-boot.nft /etc/nftables/blocker-adulte-boot.nft
 __SZ_EOF__
 cat <<'__SZ_EOF__' > /etc/initramfs-tools/scripts/init-bottom/blocker-adulte
@@ -1107,14 +1284,17 @@ command -v update-initramfs >/dev/null 2>&1 && update-initramfs -u || true`;
   }
 
   if (config.osFamily === 'atomic') {
-    return `echo "[initramfs] Atomic OS detected — writing dracut drop-in (do NOT run dracut --force)."
+    return `echo "[initramfs] Atomic OS detected — staging dracut drop-in (do NOT run dracut --force)."
 install -d -m 0755 /etc/dracut.conf.d
 cat <<'__SZ_EOF__' > /etc/dracut.conf.d/99-blocker-adulte.conf
-# SafeZone early-boot skuid-free nftables include for Fedora Silverblue / Atomic
+# SafeZone early-boot skuid-free nftables ruleset for Fedora Silverblue / Atomic.
+# NOTE: install_items alone stages the rules file; loading it pre-pivot also requires
+# the nft binary and a pre-pivot dracut hook baked via rpm-ostree initramfs --enable.
 install_items+=" /etc/nftables/blocker-adulte-boot.nft "
 __SZ_EOF__
-echo "  NOTE: To bake nftables rules into the initramfs on Silverblue, run manually:"
-echo "    sudo rpm-ostree initramfs --enable --arg=-I --arg=/etc/nftables/blocker-adulte-boot.nft"`;
+echo "  NOTE: install_items alone does NOT execute nft in initramfs on Silverblue."
+echo "        For early-boot enforcement before pivot_root, package a dracut pre-pivot module"
+echo "        including nft + /etc/nftables/blocker-adulte-boot.nft, then enable rpm-ostree initramfs."`;
   }
 
   if (config.osFamily === 'rhel' || config.osFamily === 'suse') {
@@ -1147,6 +1327,10 @@ install -d -m 0755 /etc/initcpio/install /etc/initcpio/hooks
 cat <<'__SZ_EOF__' > /etc/initcpio/install/blocker-adulte
 #!/bin/bash
 build() {
+    add_module nf_tables
+    add_module nft_reject_inet
+    add_module nf_reject_ipv4
+    add_module nf_reject_ipv6
     command -v nft >/dev/null 2>&1 && add_binary "$(command -v nft)"
     [[ -f /etc/nftables/blocker-adulte-boot.nft ]] && add_file /etc/nftables/blocker-adulte-boot.nft
     add_runscript
@@ -1155,13 +1339,27 @@ help() { echo "Loads SafeZone early-boot nftables rules before user login."; }
 __SZ_EOF__
 cat <<'__SZ_EOF__' > /etc/initcpio/hooks/blocker-adulte
 #!/bin/sh
-run_hook() {
+run_latehook() {
     if command -v nft >/dev/null 2>&1 && [ -f /etc/nftables/blocker-adulte-boot.nft ]; then
         nft -f /etc/nftables/blocker-adulte-boot.nft 2>/dev/null || true
     fi
 }
 __SZ_EOF__
-${config.mkinitcpioHook ? 'command -v mkinitcpio >/dev/null 2>&1 && mkinitcpio -P || true' : '# BLOCKER_MKINITCPIO_HOOK="non" — add blocker-adulte to HOOKS in /etc/mkinitcpio.conf and run mkinitcpio -P.'}`;
+${config.mkinitcpioHook ? `if [[ -f /etc/mkinitcpio.conf ]]; then
+    if [[ ! -f /etc/mkinitcpio.conf.avant-blocker-adulte ]]; then
+        cp -a /etc/mkinitcpio.conf /etc/mkinitcpio.conf.avant-blocker-adulte
+    fi
+    if ! grep -qE '^HOOKS=.*\\bblocker-adulte\\b' /etc/mkinitcpio.conf; then
+        sed -i -E 's/^(HOOKS=\\(.*)\\)/\\1 blocker-adulte)/' /etc/mkinitcpio.conf
+    fi
+    if command -v mkinitcpio >/dev/null 2>&1; then
+        if ! mkinitcpio -P; then
+            echo "[initramfs] ERROR: mkinitcpio -P failed; restoring /etc/mkinitcpio.conf backup." >&2
+            cp -a /etc/mkinitcpio.conf.avant-blocker-adulte /etc/mkinitcpio.conf
+            exit 1
+        fi
+    fi
+fi` : '# BLOCKER_MKINITCPIO_HOOK="non" — add blocker-adulte to HOOKS in /etc/mkinitcpio.conf and run mkinitcpio -P.'}`;
   }
 
   return '# No initramfs generator on Alpine';
@@ -1306,7 +1504,7 @@ export function buildSelfContainedInstaller(
   const chromiumPolicy = buildChromiumFamilyPolicy(config, 'chromium');
   const bravePolicy = buildChromiumFamilyPolicy(config, 'brave');
   const edgePolicy = buildChromiumFamilyPolicy(config, 'edge');
-  const auditRules = buildAuditdRules(isAtomic);
+  const auditRules = buildAuditdRules(isAtomic, config.osFamily);
   const openSnitchFiles = getOpenSnitchRuleFiles();
   const nmDispatcher = buildNetworkManagerDispatcher();
   const squidConf = buildSquidSslBumpConf();
@@ -1314,7 +1512,7 @@ export function buildSelfContainedInstaller(
 
   const installPkgCmd =
     config.osFamily === 'debian'
-      ? 'env DEBIAN_FRONTEND=noninteractive apt-get update && apt-get install -y dnsmasq-base nftables auditd bind9-dnsutils e2fsprogs curl'
+      ? 'env DEBIAN_FRONTEND=noninteractive apt-get update && env DEBIAN_FRONTEND=noninteractive apt-get install -y dnsmasq-base nftables auditd bind9-dnsutils e2fsprogs curl'
       : config.osFamily === 'rhel'
       ? 'dnf install -y dnsmasq nftables audit bind-utils e2fsprogs curl'
       : config.osFamily === 'atomic'
@@ -1371,13 +1569,17 @@ ${isAtomic ? '# On atomic OS, initramfs is not rebuilt automatically during inst
 TX_NFT_MAIN="${profile.nftPersistFile}"
 TX_NFT_EXISTED=0
 TX_BACKUP="\${TX_STAGE}/backup"
+TX_BACKUP_LIST="\${TX_STAGE}/backed-up.list"
 mkdir -p "\${TX_BACKUP}"
+: > "\${TX_BACKUP_LIST}"
 
 sz_backup_if_exists() {
     local p="$1"
     if [[ -e "\${p}" || -L "\${p}" ]]; then
         mkdir -p "\${TX_BACKUP}$(dirname "\${p}")"
-        cp -a "\${p}" "\${TX_BACKUP}\${p}" 2>/dev/null || true
+        if cp -a "\${p}" "\${TX_BACKUP}\${p}" 2>/dev/null; then
+            printf '%s\\n' "\${p}" >> "\${TX_BACKUP_LIST}"
+        fi
     fi
 }
 
@@ -1424,9 +1626,17 @@ sz_rollback() {
     rm -f /etc/systemd/system/blocker-*.service /etc/systemd/system/blocker-*.timer /etc/systemd/system/blocker-*.path >/dev/null 2>&1 || true
     rm -f /etc/systemd/system/*.target.wants/blocker-* >/dev/null 2>&1 || true
 
-    # Restore any pre-existing files backed up before transaction started
-    if [[ -d "\${TX_BACKUP}" ]]; then
-        cp -a "\${TX_BACKUP}/." / >/dev/null 2>&1 || true
+    # Restore pre-existing files individually (never cp -a backup/. / which clobbers dir modes/SELinux)
+    if [[ -f "\${TX_BACKUP_LIST}" ]]; then
+        while IFS= read -r bp; do
+            [[ -n "\${bp}" ]] || continue
+            mkdir -p "$(dirname "\${bp}")" >/dev/null 2>&1 || true
+            cp -a "\${TX_BACKUP}\${bp}" "\${bp}" >/dev/null 2>&1 || true
+        done < "\${TX_BACKUP_LIST}"
+    fi
+    if [[ -f /etc/mkinitcpio.conf.avant-blocker-adulte ]]; then
+        cp -a /etc/mkinitcpio.conf.avant-blocker-adulte /etc/mkinitcpio.conf >/dev/null 2>&1 || true
+        rm -f /etc/mkinitcpio.conf.avant-blocker-adulte >/dev/null 2>&1 || true
     fi
 
     if [[ "\${TX_CREATED_USER}" -eq 1 ]]; then
@@ -1759,6 +1969,10 @@ __SZ_EOF__
 echo "[8/8] Validating dnsmasq, enabling units, committing transaction & running initial sync..."
 "\${DNSMASQ_BIN}" --test --conf-file=/etc/dnsmasq.d/blocker-adulte.conf
 ${libDir}/blocker-apply-policies || true
+# Stop/disable distro dnsmasq.service if present so it does not conflict on 127.0.0.1:53
+if systemctl list-unit-files dnsmasq.service >/dev/null 2>&1; then
+    systemctl disable --now dnsmasq.service 2>/dev/null || true
+fi
 systemctl daemon-reload
 systemctl enable nftables.service 2>/dev/null || true
 systemctl enable --now blocker-resolver.service blocker-guard.service blocker-selfheal.timer blocker-list-update.timer blocker-policies.path

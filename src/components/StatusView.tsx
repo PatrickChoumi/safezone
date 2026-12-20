@@ -23,7 +23,7 @@ export function StatusView({
   onRunSelfHeal,
   onRefreshLists,
 }: StatusViewProps) {
-  const [query, setQuery] = useState('images.google.com');
+  const [query, setQuery] = useState('www.google.com');
   const [probeRan, setProbeRan] = useState(false);
 
   const profile = OS_PROFILES[config.osFamily];
@@ -224,12 +224,18 @@ export function StatusView({
                     </div>
                   </div>
                   <div className="text-right shrink-0">
-                    <div className={`font-semibold ${isGood ? 'text-emerald-700' : 'text-red-700'}`}>
-                      {m(lang, p.detailFr, p.detailEn)}
-                    </div>
-                    <div className="font-mono text-[11px] text-slate-500">
-                      {probeRan ? p.answer : '—'}
-                    </div>
+                    {probeRan ? (
+                      <>
+                        <div className={`font-semibold ${isGood ? 'text-emerald-700' : 'text-red-700'}`}>
+                          {m(lang, p.detailFr, p.detailEn)}
+                        </div>
+                        <div className="font-mono text-[11px] text-slate-500">{p.answer}</div>
+                      </>
+                    ) : (
+                      <div className="font-mono text-[11px] text-slate-400">
+                        {m(lang, 'en attente', 'pending')}
+                      </div>
+                    )}
                   </div>
                 </div>
               );

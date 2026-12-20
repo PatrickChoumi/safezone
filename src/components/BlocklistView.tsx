@@ -92,7 +92,11 @@ export function BlocklistView({
     if (!isValidHttpsUrl(trimmed)) {
       setUrlFeedback({
         type: 'err',
-        text: m(lang, 'URL invalide : https:// obligatoire.', 'Invalid URL: https:// is required.'),
+        text: m(
+          lang,
+          'URL invalide : https:// obligatoire, sans espace ni retour à la ligne.',
+          'Invalid URL: https:// is required, with no spaces or newlines.'
+        ),
       });
       return;
     }

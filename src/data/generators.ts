@@ -22,8 +22,14 @@ export function buildBlockerConf(config: BlockerConfig): string {
     ...BLOCKLIST_SOURCES.filter((s) => config.enabledSourceIds.includes(s.id)).map(
       (s) => `${s.format}|${s.url}`
     ),
-    ...config.customListUrls.map((u) => `auto|${u}`),
+    ...config.customListUrls
+      .map((u) => u.replace(/[\r\n\t]+/g, '').trim())
+      .filter((u) => u.startsWith('https://'))
+      .map((u) => `auto|${u}`),
   ];
+  const enabledBrowsers = (['firefox', 'chrome', 'chromium', 'brave', 'edge'] as const).filter(
+    (b) => config.browsers[b]
+  );
 
   return [
     '# /etc/blocker-adulte/blocker.conf (SafeZone Hardened v3)',
@@ -31,6 +37,7 @@ export function buildBlockerConf(config: BlockerConfig): string {
     `BLOCKER_PROFILE="${escapeBashDoubleQuoted(config.profile)}"`,
     `BLOCKER_ATOMIC_OS="${config.osFamily === 'atomic' ? 'oui' : 'non'}"`,
     `BLOCKER_MKINITCPIO_HOOK="${config.mkinitcpioHook ? 'oui' : 'non'}"`,
+    `BLOCKER_BROWSERS="${enabledBrowsers.join(',')}"`,
     `BLOCKER_UPSTREAM_1="${escapeBashDoubleQuoted(config.upstream1.trim())}"`,
     `BLOCKER_UPSTREAM_2="${escapeBashDoubleQuoted(config.upstream2.trim())}"`,
     `BLOCKER_GUARD_INTERVAL="${config.guardInterval}"`,
@@ -195,15 +202,11 @@ table ip blocker_adulte_nat {
         ip daddr @reseaux_locaux return
         meta l4proto { tcp, udp } th dport { 1053, 5053, 5300, 5335, 5353, 5453, 8053, 15353 } redirect to :53 comment "Alt DNS -> local resolver"
     }
-
-    chain prerouting {
-        type nat hook prerouting priority dstnat; policy accept;
-        ip daddr 127.0.0.0/8 return
-        meta l4proto { tcp, udp } th dport 53 redirect to :53 comment "Forwarded DNS -> local resolver"
-        ip daddr @reseaux_locaux return
-        meta l4proto { tcp, udp } th dport { 1053, 5053, 5300, 5335, 5353, 5453, 8053, 15353 } redirect to :53 comment "Forwarded alt DNS -> local resolver"
-    }
 }
+
+# Remove skuid-free initramfs early-boot table once systemd loads main ruleset
+table inet blocker_adulte_boot
+delete table inet blocker_adulte_boot
 
 table ip blocker_adulte_base_nat
 delete table ip blocker_adulte_base_nat
@@ -542,33 +545,40 @@ export function buildChromiumFamilyPolicy(
   return JSON.stringify(obj, null, 2);
 }
 
-export function buildAuditdRules(isAtomic = false): string {
+export function buildAuditdRules(isAtomic = false, osFamily: BlockerConfig['osFamily'] = isAtomic ? 'atomic' : 'debian'): string {
   const libDir = isAtomic ? '/usr/local/lib/blocker-adulte' : '/usr/lib/blocker-adulte';
   const sbinDir = isAtomic ? '/usr/local/sbin' : '/usr/sbin';
-  return `# /etc/audit/rules.d/blocker-adulte.rules (Hardened v3)
--w /etc/hosts -p wa -k blocker-adulte
--w /etc/resolv.conf -p wa -k blocker-adulte
--w /etc/nsswitch.conf -p wa -k blocker-adulte
--w /etc/systemd/resolved.conf -p wa -k blocker-adulte
--w /etc/systemd/resolved.conf.d/blocker-adulte.conf -p wa -k blocker-adulte
--w /etc/dnsmasq.d/blocker-adulte.conf -p wa -k blocker-adulte
--w /etc/nftables.conf -p wa -k blocker-adulte-nftables
--w /etc/sysconfig/nftables.conf -p wa -k blocker-adulte-nftables
--w /etc/nftables/blocker-adulte.nft -p wa -k blocker-adulte-nftables
--w /etc/nftables/blocker-adulte-boot.nft -p wa -k blocker-adulte-nftables
--w /etc/nftables/blocker-adulte-tunnels.nft -p wa -k blocker-adulte-nftables
--w /etc/firefox/policies -p wa -k blocker-adulte-policies
--w /etc/opt/chrome/policies/managed -p wa -k blocker-adulte-policies
--w /etc/chromium/policies/managed -p wa -k blocker-adulte-policies
--w /etc/opt/chromium/policies/managed -p wa -k blocker-adulte-policies
--w /etc/brave/policies/managed -p wa -k blocker-adulte-policies
--w /etc/opt/edge/policies/managed -p wa -k blocker-adulte-policies
--w ${libDir} -p wa -k blocker-adulte-bin
--w ${sbinDir}/blocker-uninstall -p wa -k blocker-adulte-bin
--w ${sbinDir}/blocker-edit -p wa -k blocker-adulte-bin
--w /var/lib/blocker-adulte/baseline -p wa -k blocker-adulte-uninstall
--w /var/lib/blocker-adulte/unlock-request -p wa -k blocker-adulte-uninstall
--w /etc/NetworkManager/dispatcher.d/90-blocker-adulte -p wa -k blocker-adulte`;
+  const includeSysconfig = osFamily === 'rhel' || osFamily === 'atomic';
+  const lines = [
+    '# /etc/audit/rules.d/blocker-adulte.rules (Hardened v3)',
+    '-w /etc/hosts -p wa -k blocker-adulte',
+    '-w /etc/resolv.conf -p wa -k blocker-adulte',
+    '-w /etc/nsswitch.conf -p wa -k blocker-adulte',
+    '-w /etc/systemd/resolved.conf -p wa -k blocker-adulte',
+    '-w /etc/systemd/resolved.conf.d/blocker-adulte.conf -p wa -k blocker-adulte',
+    '-w /etc/dnsmasq.d/blocker-adulte.conf -p wa -k blocker-adulte',
+    '-w /etc/blocker-adulte/blocker.conf -p wa -k blocker-adulte',
+    '-w /var/lib/blocker-adulte/blocklists/50-perso.conf -p wa -k blocker-adulte',
+    '-w /etc/nftables.conf -p wa -k blocker-adulte-nftables',
+    ...(includeSysconfig ? ['-w /etc/sysconfig/nftables.conf -p wa -k blocker-adulte-nftables'] : []),
+    '-w /etc/nftables/blocker-adulte.nft -p wa -k blocker-adulte-nftables',
+    '-w /etc/nftables/blocker-adulte-boot.nft -p wa -k blocker-adulte-nftables',
+    '-w /etc/nftables/blocker-adulte-tunnels.nft -p wa -k blocker-adulte-nftables',
+    '-w /etc/firefox/policies -p wa -k blocker-adulte-policies',
+    '-w /etc/opt/chrome/policies/managed -p wa -k blocker-adulte-policies',
+    '-w /etc/chromium/policies/managed -p wa -k blocker-adulte-policies',
+    '-w /etc/opt/chromium/policies/managed -p wa -k blocker-adulte-policies',
+    '-w /etc/brave/policies/managed -p wa -k blocker-adulte-policies',
+    '-w /etc/opt/edge/policies/managed -p wa -k blocker-adulte-policies',
+    `-w ${libDir} -p wa -k blocker-adulte-bin`,
+    `-w ${sbinDir}/blocker-uninstall -p wa -k blocker-adulte-bin`,
+    `-w ${sbinDir}/blocker-edit -p wa -k blocker-adulte-bin`,
+    '-w /var/lib/blocker-adulte/baseline -p wa -k blocker-adulte-uninstall',
+    '-w /var/lib/blocker-adulte/unlock-request -p wa -k blocker-adulte-uninstall',
+    '-w /var/lib/blocker-adulte/edit-unlock-request -p wa -k blocker-adulte-uninstall',
+    '-w /etc/NetworkManager/dispatcher.d/90-blocker-adulte -p wa -k blocker-adulte',
+  ];
+  return lines.join('\n');
 }
 
 export function getOpenSnitchRuleFiles(): { filename: string; content: string }[] {
@@ -631,7 +641,7 @@ export function getOpenSnitchRuleFiles(): { filename: string; content: string }[
       content: JSON.stringify(
         mkRule(
           'sz-deny-unmanaged-browsers',
-          '(^|/)(opera|vivaldi(-bin|-stable)?|librewolf(-bin)?|waterfox(-bin)?|zen(-bin|-browser)?|floorp(-bin)?|falkon|midori)$',
+          '(^|/)(opera|vivaldi(-bin|-stable)?|librewolf(-bin)?|waterfox(-bin)?|zen(-bin|-browser)?|floorp(-bin)?|falkon|midori|epiphany|qutebrowser|konqueror)$',
           'Block unmanaged browsers outside managed enterprise DoH/VPN policies (auto-deployed in Maximum profile)'
         ),
         null,
@@ -691,7 +701,7 @@ export function buildSquidSslBumpConf(): string {
 #        -subj "/CN=SafeZone Local Inspection CA"
 #   2. Trust safezoneCA.pem in the OS & browser certificate stores
 #      (update-ca-trust / update-ca-certificates + Firefox Enterprise Roots).
-#   3. Initialize certificate cache:
+#   3. Initialize certificate cache (Fedora/RHEL: /usr/lib64/squid, Debian/Ubuntu: /usr/lib/squid):
 #      sudo /usr/lib64/squid/security_file_certgen -c -s /var/lib/squid/ssl_db -M 16MB
 #
 # WARNING: Do NOT bump banking/health/auth domains — add them to no_bump ACL.
@@ -699,6 +709,7 @@ export function buildSquidSslBumpConf(): string {
 http_port 127.0.0.1:3128
 http_port 127.0.0.1:3129 ssl-bump generate-host-certificates=on dynamic_cert_mem_cache_size=16MB cert=/etc/squid/ssl_cert/safezoneCA.pem key=/etc/squid/ssl_cert/safezoneCA.key
 
+# On Debian/Ubuntu, replace /usr/lib64/squid with /usr/lib/squid
 sslcrtd_program /usr/lib64/squid/security_file_certgen -s /var/lib/squid/ssl_db -M 16MB
 sslcrtd_children 4
 
@@ -772,7 +783,14 @@ export function buildManualUninstallProcedure(config: BlockerConfig, lang: Lang)
     isEn ? '# Phase 3 — files, units, and browser policies' : '# Phase 3 — fichiers, unités et policies navigateur',
     isAtomic
       ? '  # On Silverblue/Atomic, remove Flatpak overrides and /usr/local files:'
-      : `  sudo ${profile.purgeCommand}`,
+      : isEn
+      ? '  # Remove installed SafeZone files (no distro package is installed by the standalone script):'
+      : '  # Supprimez les fichiers installés (aucun paquet distro n’est installé par le script autonome) :',
+    '  sudo flatpak override --system --nofilesystem=/etc/firefox/policies org.mozilla.firefox 2>/dev/null || true',
+    '  sudo flatpak override --system --nofilesystem=/etc/opt/chrome/policies com.google.Chrome 2>/dev/null || true',
+    '  sudo flatpak override --system --nofilesystem=/etc/chromium/policies org.chromium.Chromium 2>/dev/null || true',
+    '  sudo flatpak override --system --nofilesystem=/etc/brave/policies com.brave.Browser 2>/dev/null || true',
+    '  sudo flatpak override --system --nofilesystem=/etc/opt/edge/policies com.microsoft.Edge 2>/dev/null || true',
     '  sudo rm -f /etc/firefox/policies/policies.json \\',
     '      /etc/opt/chrome/policies/managed/blocker-adulte.json \\',
     '      /etc/chromium/policies/managed/blocker-adulte.json \\',
@@ -787,7 +805,12 @@ export function buildManualUninstallProcedure(config: BlockerConfig, lang: Lang)
     '  sudo rm -f /etc/systemd/system/*.target.wants/blocker-*',
     '',
     isEn ? '# Phase 4 — initramfs, nftables, auditd, system user' : '# Phase 4 — initramfs, nftables, auditd, utilisateur système',
-    `  sudo ${profile.initramfsRebuild}`,
+    ...(profile.initramfsPaths.length > 0
+      ? [`  sudo rm -rf ${profile.initramfsPaths.join(' ')}`]
+      : []),
+    isAtomic
+      ? '  # If you previously enabled custom initramfs on Silverblue, disable it:\n  sudo rpm-ostree initramfs --disable'
+      : `  sudo ${profile.initramfsRebuild}`,
     `  sudo sed -i '/blocker-adulte/d' ${profile.nftPersistFile}`,
     '  sudo nft delete table ip blocker_adulte_nat',
     '  sudo nft delete table inet blocker_adulte',
@@ -874,7 +897,7 @@ export function getPolicyTemplates(config: BlockerConfig) {
       title: 'auditd watch rules',
       path: '/etc/audit/rules.d/blocker-adulte.rules',
       category: 'Audit logging',
-      content: buildAuditdRules(config.osFamily === 'atomic'),
+      content: buildAuditdRules(config.osFamily === 'atomic', config.osFamily),
     },
     {
       id: 'opensnitch',

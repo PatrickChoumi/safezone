@@ -10,6 +10,7 @@ import {
   buildLockdownUserScript,
   buildSafeSearchScript,
   buildSelfContainedInstaller,
+  buildVmPreflightScript,
 } from '../data/bundleGenerator';
 import {
   buildE2GuardianBannedUrls,
@@ -99,8 +100,13 @@ export function ExportAuditView({ lang, config, personalDomains }: ExportAuditVi
     },
     opensnitch: {
       filename: 'sz-deny-preview.json',
-      label: m(lang, 'Règles OpenSnitch (3 fichiers /etc/opensnitchd/rules/sz-deny-*.json)', 'OpenSnitch per-process rules (3 individual /etc/opensnitchd/rules/sz-deny-*.json files)'),
+      label: m(lang, 'Règles OpenSnitch (4 fichiers /etc/opensnitchd/rules/sz-deny-*.json)', 'OpenSnitch per-process rules (4 individual /etc/opensnitchd/rules/sz-deny-*.json files)'),
       content: buildOpenSnitchRules(),
+    },
+    preflight: {
+      filename: 'vm-preflight-test.sh',
+      label: m(lang, 'Script de vérification VM pré/post-installation', 'Standalone VM pre/post-install verification script'),
+      content: buildVmPreflightScript(isAtomic),
     },
     squid: {
       filename: 'squid-ssl-bump.conf',
@@ -257,7 +263,9 @@ export function ExportAuditView({ lang, config, personalDomains }: ExportAuditVi
 
         <div className="border-b border-slate-100 bg-slate-50 px-5 py-2 text-xs text-slate-600">
           {current.label} ·{' '}
-          <span className="font-mono tabular-nums">{current.content.split('\n').length} lines</span>
+          <span className="font-mono tabular-nums">
+            {current.content.split('\n').length} {m(lang, 'lignes', 'lines')}
+          </span>
         </div>
 
         <pre className="max-h-[560px] overflow-auto p-5 font-mono text-xs leading-relaxed text-slate-800">

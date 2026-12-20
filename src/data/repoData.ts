@@ -641,7 +641,7 @@ export const PROTECTED_FILES = [
 ];
 
 const DOMAIN_REGEX =
-  /^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)+$/;
+  /^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*\.(xn--[a-zA-Z0-9-]+|[a-zA-Z]{2,})$/;
 
 export function sanitizeDomain(raw: string): string {
   return raw
@@ -649,11 +649,15 @@ export function sanitizeDomain(raw: string): string {
     .toLowerCase()
     .replace(/^https?:\/\//, '')
     .replace(/\/.*$/, '')
+    .replace(/:\d+$/, '')
+    .replace(/\.+$/, '')
     .replace(/^www\./, '');
 }
 
 export function isValidDomain(domain: string): boolean {
-  return DOMAIN_REGEX.test(domain);
+  const d = domain.trim();
+  if (d.length > 253) return false;
+  return DOMAIN_REGEX.test(d);
 }
 
 const IPV4_REGEX = /^([0-9]{1,3}\.){3}[0-9]{1,3}$/;
@@ -662,6 +666,7 @@ export function isValidIpAddress(addr: string): boolean {
   const trimmed = addr.trim();
   if (IPV4_REGEX.test(trimmed)) {
     return trimmed.split('.').every((part) => {
+      if (part.length > 1 && part.startsWith('0')) return false;
       const n = Number(part);
       return Number.isInteger(n) && n >= 0 && n <= 255;
     });
@@ -679,9 +684,10 @@ export function isValidIpAddress(addr: string): boolean {
 }
 
 export function isValidHttpsUrl(url: string): boolean {
+  if (/[\s\x00-\x1f\x7f]/.test(url)) return false;
   try {
-    const u = new URL(url.trim());
-    return u.protocol === 'https:';
+    const u = new URL(url);
+    return u.protocol === 'https:' && Boolean(u.hostname);
   } catch {
     return false;
   }
@@ -709,6 +715,9 @@ export function generateToken(): string {
 }
 
 export async function sha256Hex(text: string): Promise<string> {
+  if (typeof crypto === 'undefined' || !crypto.subtle) {
+    throw new Error('SHA-256 requires a secure context (HTTPS or localhost).');
+  }
   const enc = new TextEncoder().encode(text);
   const digest = await crypto.subtle.digest('SHA-256', enc);
   return Array.from(new Uint8Array(digest))

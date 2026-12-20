@@ -272,7 +272,7 @@ function validateSystemdUnit(label, content, expectedBinPrefix, installedPaths) 
   for (const line of content.split('\n')) {
     if (line.startsWith('ExecStart=') || line.startsWith('ExecStartPre=')) {
       const bin = line.split('=')[1].trim().split(/\s+/)[0];
-      if (bin.startsWith('${DNSMASQ_BIN}')) continue;
+      if (bin.startsWith('${DNSMASQ_BIN}') || bin.startsWith('${NFT_BIN}')) continue;
       assert(
         bin.startsWith(expectedBinPrefix),
         `${label}: ${bin} uses expected prefix ${expectedBinPrefix}`
@@ -365,10 +365,18 @@ for (const fam of FAMILIES) {
         validateSystemdUnit(tag, file.content, expectedLib, installedPaths);
       } else if (file.target === '/etc/audit/rules.d/blocker-adulte.rules') {
         const ruleLines = file.content.split('\n').filter((l) => l.trim() && !l.trim().startsWith('#'));
-        assert(ruleLines.length >= 23, `${tag}: >=23 audit watches (${ruleLines.length})`);
+        const expectSysconfig = fam === 'rhel' || fam === 'atomic';
+        assert(ruleLines.length >= 25, `${tag}: >=25 audit watches (${ruleLines.length})`);
         for (const rl of ruleLines) {
           assert(/^-w\s+\/\S+\s+-p\s+[rwxa]+\s+-k\s+blocker-adulte/.test(rl), `${tag}: valid watch (${rl})`);
         }
+        assert(
+          file.content.includes('/etc/sysconfig/nftables.conf') === expectSysconfig,
+          `${tag}: /etc/sysconfig/nftables.conf watch matches OS family`
+        );
+        assert(file.content.includes('/etc/blocker-adulte/blocker.conf'), `${tag}: watches blocker.conf`);
+        assert(file.content.includes('/var/lib/blocker-adulte/blocklists/50-perso.conf'), `${tag}: watches 50-perso.conf`);
+        assert(file.content.includes('/var/lib/blocker-adulte/edit-unlock-request'), `${tag}: watches edit-unlock-request`);
         assert(file.content.includes(`${expectedSbin}/blocker-edit`), `${tag}: watches ${expectedSbin}/blocker-edit`);
         assert(file.content.includes('/var/lib/blocker-adulte/baseline'), `${tag}: watches baseline dir`);
         assert(file.content.includes('/etc/nftables/blocker-adulte-boot.nft'), `${tag}: watches boot ruleset`);
@@ -761,7 +769,17 @@ esac
   const mockBin = path.join(sbox, 'bin');
   fs.mkdirSync(mockBin, { recursive: true });
   writeExec(path.join(mockBin, 'systemctl'), '#!/usr/bin/env bash\nexit 0\n');
-  writeExec(path.join(mockBin, 'nft'), '#!/usr/bin/env bash\nexit 0\n');
+  writeExec(
+    path.join(mockBin, 'nft'),
+    `#!/usr/bin/env bash
+case "$*" in
+  *"ip blocker_adulte_nat"*) echo 'table ip blocker_adulte_nat { chain output { meta l4proto { tcp, udp } th dport 53 redirect to :53; } }' ;;
+  *"inet blocker_adulte_tunnels"*) echo 'table inet blocker_adulte_tunnels { chain output { udp dport 51820 drop; } }' ;;
+  *"inet blocker_adulte"*) echo 'table inet blocker_adulte { chain output { tcp dport 853 reject with tcp reset; } }' ;;
+esac
+exit 0
+`
+  );
   writeExec(path.join(mockBin, 'timeout'), '#!/usr/bin/env bash\nexit 1\n'); // simulate closed bypass ports
   writeExec(path.join(mockBin, 'auditctl'), '#!/usr/bin/env bash\nexit 0\n');
   writeExec(path.join(mockBin, 'dig'), `#!/usr/bin/env bash\nif echo "$*" | grep -q 'dns.google'; then echo '8.8.8.8'; else echo '0.0.0.0'; fi\n`);
@@ -1148,10 +1166,11 @@ if [[ "$1" == "-f" ]]; then echo "NFT: $2" >> "${logFile}"; exit 0; fi
   const env = { ...process.env, PATH: `${mockBin}:${process.env.PATH}` };
   assert(spawnSync('bash', [f], { env, encoding: 'utf8' }).status === 0, 'blocker-apply-policies exits 0');
   assert(fs.existsSync(path.join(root, 'etc/firefox/policies/policies.json')), 'apply-policies deployed native Firefox policy');
-  assert(fs.existsSync(path.join(root, 'home/alice/.var/app/org.mozilla.firefox/.mozilla/firefox/policies.json')), 'apply-policies deployed Flatpak Firefox policy');
-  assert(fs.existsSync(path.join(root, 'home/alice/.var/app/com.brave.Browser/config/brave/policies/managed/blocker-adulte.json')), 'apply-policies deployed Flatpak Brave policy');
+  assert(!fs.existsSync(path.join(root, 'home/alice/.var/app/org.mozilla.firefox/.mozilla/firefox/policies.json')), 'apply-policies does not create bogus per-user Flatpak Firefox copy');
+  assert(!fs.existsSync(path.join(root, 'home/alice/.var/app/com.brave.Browser/config/brave/policies/managed/blocker-adulte.json')), 'apply-policies does not create bogus per-user Flatpak Brave copy');
   const polLog1 = fs.readFileSync(logFile, 'utf8');
-  assert(polLog1.includes('CHOWN: alice:'), 'apply-policies uses primary-group-safe chown alice:');
+  assert(polLog1.includes('FLATPAK: override --system --filesystem=') && polLog1.includes('org.mozilla.firefox'), 'apply-policies sets system Flatpak override for Firefox');
+  assert(polLog1.includes('com.brave.Browser'), 'apply-policies sets system Flatpak override for Brave');
   assert(polLog1.includes('CHATTR: +i'), 'apply-policies locks policies on mutable OS');
 
   // Empty/tamper native Firefox policy -> must be restored!
@@ -1682,7 +1701,7 @@ if [[ "$url" == *dm.txt ]]; then cp "${feedFile}" "$out"; else cp "${hostsFeed}"
     const unmgRule = gn.getOpenSnitchRuleFiles().find((f) => f.filename === 'sz-deny-unmanaged-browsers.json');
     assert(Boolean(unmgRule), 'sz-deny-unmanaged-browsers.json exists in getOpenSnitchRuleFiles()');
     const unmgRx = new RegExp(JSON.parse(unmgRule.content).operator.data, 'i');
-    for (const bad of ['/usr/bin/opera', '/usr/bin/vivaldi-stable', '/usr/bin/librewolf', '/usr/bin/waterfox', '/usr/bin/zen-browser', '/usr/bin/floorp']) {
+    for (const bad of ['/usr/bin/opera', '/usr/bin/vivaldi-stable', '/usr/bin/librewolf', '/usr/bin/waterfox', '/usr/bin/zen-browser', '/usr/bin/floorp', '/usr/bin/epiphany', '/usr/bin/qutebrowser', '/usr/bin/konqueror']) {
       assert(unmgRx.test(bad), `unmanaged-browser regex blocks ${bad}`);
     }
     for (const good of ['/usr/bin/firefox', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/brave', '/usr/bin/microsoft-edge']) {
@@ -1755,6 +1774,139 @@ section('5. Evaluator & validator unit tests');
   assert(st.counts.down === 0 && st.counts.degraded === 0, 'all components ok under default strict config');
   const stDown = ev.evaluateComponents(rp.DEFAULT_CONFIG, PERSONAL, { ...rp.INITIAL_UNINSTALL_STATE, phase1Done: true });
   assert(stDown.counts.down >= 2, 'stopping phase 1 marks resolver/guard/timers down');
+
+  // Regression assertions for hardened v3 fixes
+  assert(rp.sanitizeDomain('https://WWW.Example.COM:8443/foo.') === 'example.com', 'sanitizeDomain strips port');
+  assert(rp.sanitizeDomain('example.com.') === 'example.com', 'sanitizeDomain strips trailing dot');
+  assert(!rp.isValidDomain('1.2.3.4') && !rp.isValidDomain('example.123'), 'isValidDomain rejects numeric TLDs/IPv4');
+  assert(rp.isValidDomain('site.xn--p1ai'), 'isValidDomain accepts punycode TLDs');
+  assert(!rp.isValidIpAddress('010.0.0.1'), 'isValidIpAddress rejects leading-zero IPv4');
+  assert(
+    !rp.isValidHttpsUrl('https://evil.com/a\n__SZ_EOF__\nrm') &&
+      !rp.isValidHttpsUrl('https://evil.com/a\rb') &&
+      !rp.isValidHttpsUrl('https://evil.com/a\tb') &&
+      !rp.isValidHttpsUrl('https://evil.com/a b'),
+    'isValidHttpsUrl rejects newlines, tabs, and spaces'
+  );
+  const ytSub = ev.evaluateDomainQuery('studio.youtube.com', rp.DEFAULT_CONFIG, PERSONAL, rp.INITIAL_UNINSTALL_STATE);
+  assert(ytSub.status === 'safesearch', 'evaluateDomainQuery matches SafeSearch subdomains like dnsmasq');
+  const stCustomOnly = ev.evaluateComponents(
+    { ...rp.DEFAULT_CONFIG, enabledSourceIds: [], customListUrls: ['https://example.org/list.txt'] },
+    PERSONAL,
+    rp.INITIAL_UNINSTALL_STATE
+  );
+  assert(stCustomOnly.components[0].state === 'ok', 'component 1 ok when customListUrls is non-empty');
+  assert(!gn.buildNftablesMain(rp.DEFAULT_CONFIG).includes('chain prerouting'), 'nftables main omits broken prerouting redirect');
+  const manualAtom = gn.buildManualUninstallProcedure({ ...rp.DEFAULT_CONFIG, osFamily: 'atomic' }, 'en');
+  assert(manualAtom.includes('rpm-ostree initramfs --disable') && !manualAtom.includes('rpm-ostree initramfs --enable'), 'manual atomic uninstall uses --disable');
+  const debInst = bg.buildSelfContainedInstaller({ ...rp.DEFAULT_CONFIG, osFamily: 'debian' }, PERSONAL);
+  assert(debInst.includes('DEBIAN_FRONTEND=noninteractive apt-get install'), 'debian installer sets DEBIAN_FRONTEND on apt-get install');
+  assert(!debInst.includes('cp -a "${TX_BACKUP}/." /'), 'rollback restores files individually without overwriting parent dir modes');
+  const archInst = bg.buildSelfContainedInstaller({ ...rp.DEFAULT_CONFIG, osFamily: 'arch', mkinitcpioHook: true }, PERSONAL);
+  assert(archInst.includes('/etc/mkinitcpio.conf.avant-blocker-adulte') && archInst.includes('run_latehook()'), 'arch installer edits mkinitcpio.conf with backup and uses run_latehook');
+
+  // Regression: convert_to_dnsmasq rejects bad.. / bad-. / bad.- across ALL 4 formats + supports punycode
+  {
+    const fnMatch2 = bg.buildListUpdateScript(false).match(/convert_to_dnsmasq\(\) \{[\s\S]*?\n\}/);
+    const fx2 = path.join(tmp, 'fixtures-reg');
+    fs.mkdirSync(fx2, { recursive: true });
+    fs.writeFileSync(path.join(fx2, 'ad.txt'), '||bad..example.com^\n||bad-.example.com^\n||bad.-example.com^\n||ads.foo.com^$third-party\n||good.xn--p1ai^\n||imp.example.com^$important\n');
+    fs.writeFileSync(path.join(fx2, 'wl.txt'), '*.bad..example.com\n*.bad-.example.com\n*.bad.-example.com\n*.ok.xn--p1ai\n');
+    fs.writeFileSync(path.join(fx2, 'ho.txt'), '0.0.0.0 localhost.localdomain\n0.0.0.0 h.xn--p1ai\n');
+    const runner2 = writeExec(
+      path.join(tmp, 'test_conv_reg.sh'),
+      `#!/usr/bin/env bash\nset -euo pipefail\n${fnMatch2[0]}\nconvert_to_dnsmasq adblock "${fx2}/ad.txt"\nconvert_to_dnsmasq domainswild2 "${fx2}/wl.txt"\nconvert_to_dnsmasq hosts "${fx2}/ho.txt"\n`
+    );
+    const rr = spawnSync('bash', [runner2], { encoding: 'utf8' });
+    assert(rr.status === 0, 'convert_to_dnsmasq regression script exits 0');
+    const out2 = rr.stdout.trim().split('\n');
+    assert(!out2.some((l) => l.includes('..') || l.includes('-.') || l.includes('.-')), 'all parsers reject malformed dots/hyphens');
+    assert(!out2.some((l) => l.includes('ads.foo.com') || l.includes('localhost.localdomain')), 'parsers skip $third-party and localhost.localdomain');
+    assert(out2.includes('address=/good.xn--p1ai/#') && out2.includes('address=/ok.xn--p1ai/#') && out2.includes('address=/h.xn--p1ai/#') && out2.includes('address=/imp.example.com/#'), 'parsers accept punycode TLDs and $important');
+  }
+
+  // Regression: blocker-audit fails (never false-PASS) on dig timeout AND flushed nftables chain
+  {
+    const sbox2 = path.join(tmp, 'audit-reg');
+    const mbin = path.join(sbox2, 'bin');
+    fs.mkdirSync(mbin, { recursive: true });
+    writeExec(path.join(mbin, 'systemctl'), '#!/usr/bin/env bash\nexit 0\n');
+    writeExec(path.join(mbin, 'timeout'), '#!/usr/bin/env bash\nexit 1\n');
+    writeExec(path.join(mbin, 'auditctl'), '#!/usr/bin/env bash\nexit 0\n');
+    writeExec(path.join(mbin, 'dig'), '#!/usr/bin/env bash\nexit 9\n');
+    writeExec(path.join(mbin, 'nft'), '#!/usr/bin/env bash\necho "table inet blocker_adulte { chain output { type filter hook output priority filter; policy accept; } }"\nexit 0\n');
+    const af = writeExec(path.join(sbox2, 'audit.sh'), bg.buildAuditScript(false));
+    const ra = spawnSync('bash', [af], { env: { ...process.env, PATH: `${mbin}:${process.env.PATH}` }, encoding: 'utf8' });
+    assert(ra.status === 1 && ra.stdout.includes('DNS ERROR (@127.0.0.1 dns.google)'), 'blocker-audit fails on dig timeout instead of false PASS');
+    assert(ra.stdout.includes('RR TYPE64 query FAILED'), 'blocker-audit fails on RR TYPE64 dig timeout');
+    assert(ra.stdout.includes('nftables table MISSING: inet blocker_adulte'), 'blocker-audit catches flushed nftables chain');
+  }
+
+  // Regression: blocker-uninstall validates phase, enforces order, and honors explicitly cleared BLOCKER_PARTNER_SHA256=""
+  {
+    const sbox3 = path.join(tmp, 'un-reg');
+    const runDir3 = path.join(sbox3, 'run');
+    const stateDir3 = path.join(sbox3, 'state');
+    const libDir3 = path.join(sbox3, 'lib');
+    const etcDir3 = path.join(sbox3, 'etc-blocker');
+    fs.mkdirSync(runDir3, { recursive: true });
+    fs.mkdirSync(stateDir3, { recursive: true });
+    fs.mkdirSync(libDir3, { recursive: true });
+    fs.mkdirSync(etcDir3, { recursive: true });
+    const conf3 = path.join(etcDir3, 'blocker.conf');
+    fs.writeFileSync(conf3, 'BLOCKER_COOLING_OFF_HOURS="0"\nBLOCKER_PARTNER_SHA256=""\n');
+    const bakedHash = crypto.createHash('sha256').update('old-secret').digest('hex');
+    const unCfg = { ...rp.DEFAULT_CONFIG, coolingOffHours: 24, partnerPasswordHash: bakedHash };
+    const uf = writeExec(
+      path.join(sbox3, 'un.sh'),
+      bg.buildHardenedUninstallScript(unCfg)
+        .replace('[[ "$(id -u)" -eq 0 ]] || { echo "Run as root (sudo)." >&2; exit 1; }', '# bypass root')
+        .replaceAll('/etc/blocker-adulte/blocker.conf', conf3)
+        .replaceAll('/etc/blocker-adulte', etcDir3)
+        .replaceAll('/usr/lib/blocker-adulte', libDir3)
+        .replaceAll('/var/lib/blocker-adulte', stateDir3)
+        .replaceAll('/run/blocker-adulte', runDir3)
+    );
+    assert(spawnSync('bash', [uf, 'foo'], { encoding: 'utf8' }).status === 1, 'uninstall rejects invalid phase name');
+    assert(spawnSync('bash', [uf, '2'], { encoding: 'utf8' }).status === 1, 'uninstall blocks phase 2 before phase 1');
+    const r4 = spawnSync('bash', [uf, '4'], { encoding: 'utf8' });
+    assert(r4.status === 1 && r4.stderr.includes('Run phase 3 before phase 4'), 'uninstall blocks phase 4 before phase 3');
+    const r1 = spawnSync('bash', [uf, '1'], { encoding: 'utf8' });
+    assert(r1.status === 0 && r1.stdout.includes('Phase 1 token:'), 'uninstall honors explicitly cleared BLOCKER_PARTNER_SHA256="" and COOLING_OFF_HOURS="0"');
+  }
+
+  // Regression: blocker-apply-policies honors BLOCKER_BROWSERS
+  {
+    const sbox4 = path.join(tmp, 'pol-reg');
+    const root4 = path.join(sbox4, 'root');
+    const tpl4 = path.join(root4, 'usr/share/blocker-adulte/policies');
+    fs.mkdirSync(tpl4, { recursive: true });
+    fs.mkdirSync(path.join(root4, 'etc/blocker-adulte'), { recursive: true });
+    for (const b of ['firefox', 'chrome', 'chromium', 'brave', 'edge']) {
+      fs.writeFileSync(path.join(tpl4, `${b}-policies.json`), '{"ok":true}\n');
+    }
+    fs.writeFileSync(path.join(root4, 'etc/blocker-adulte/blocker.conf'), 'BLOCKER_ATOMIC_OS="oui"\nBLOCKER_BROWSERS="firefox,brave"\n');
+    const pf4 = writeExec(
+      path.join(sbox4, 'apply.sh'),
+      bg.buildApplyPoliciesScript(false)
+        .replaceAll('/etc/blocker-adulte', path.join(root4, 'etc/blocker-adulte'))
+        .replaceAll('/usr/share/blocker-adulte', path.join(root4, 'usr/share/blocker-adulte'))
+        .replaceAll('/run/blocker-adulte', path.join(root4, 'run/blocker-adulte'))
+        .replaceAll('/etc/firefox', path.join(root4, 'etc/firefox'))
+        .replaceAll('/etc/opt/chrome', path.join(root4, 'etc/opt/chrome'))
+        .replaceAll('/etc/chromium', path.join(root4, 'etc/chromium'))
+        .replaceAll('/etc/opt/chromium', path.join(root4, 'etc/opt/chromium'))
+        .replaceAll('/etc/brave', path.join(root4, 'etc/brave'))
+        .replaceAll('/etc/opt/edge', path.join(root4, 'etc/opt/edge'))
+        .replaceAll('/home/*', `${path.join(root4, 'home')}/*`)
+    );
+    const rp4 = spawnSync('bash', [pf4], { encoding: 'utf8' });
+    assert(rp4.status === 0, 'apply-policies subset run exits 0');
+    assert(fs.existsSync(path.join(root4, 'etc/firefox/policies/policies.json')), 'apply-policies deploys enabled firefox');
+    assert(fs.existsSync(path.join(root4, 'etc/brave/policies/managed/blocker-adulte.json')), 'apply-policies deploys enabled brave');
+    assert(!fs.existsSync(path.join(root4, 'etc/opt/chrome/policies/managed/blocker-adulte.json')), 'apply-policies skips disabled chrome');
+    assert(!fs.existsSync(path.join(root4, 'etc/opt/edge/policies/managed/blocker-adulte.json')), 'apply-policies skips disabled edge');
+  }
 }
 
 // ---------------------------------------------------------------------------

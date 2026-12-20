@@ -94,7 +94,7 @@ export function evaluateDomainQuery(
 
   if (config.safesearch) {
     for (const entry of SAFESEARCH_ENTRIES) {
-      if (entry.domains.some((d) => d === q)) {
+      if (entry.domains.some((d) => domainMatchesRule(q, d))) {
         return {
           status: 'safesearch',
           answer: `${entry.sampleIpv4} (${entry.strictHost})`,
@@ -303,10 +303,10 @@ export function evaluateHardeningAudit(
     findings.push({
       id: 'atomic-hosts-lock',
       severity: 'warning',
-      titleFr: 'Silverblue / Atomic : chattr +i forcé sur /etc/hosts',
-      titleEn: 'Silverblue / Atomic: forced chattr +i on /etc/hosts',
-      detailFr: 'Peut bloquer les fusions /etc lors de rpm-ostree upgrade. Utilisez blocker-os-upgrade ou BLOCKER_LOCK_HOSTS="auto".',
-      detailEn: 'Can break /etc merges during rpm-ostree upgrade. Use blocker-os-upgrade or BLOCKER_LOCK_HOSTS="auto".',
+      titleFr: 'Silverblue / Atomic : chattr +i ignoré par self-heal',
+      titleEn: 'Silverblue / Atomic: chattr +i skipped by self-heal',
+      detailFr: 'En mode atomique, blocker-selfheal ignore volontairement chattr +i afin de ne pas bloquer rpm-ostree upgrade. Utilisez BLOCKER_LOCK_HOSTS="auto".',
+      detailEn: 'On atomic hosts, blocker-selfheal intentionally skips chattr +i to avoid breaking rpm-ostree upgrade. Use BLOCKER_LOCK_HOSTS="auto".',
     });
   }
 
@@ -407,15 +407,16 @@ export function evaluateComponents(
       en: 'The resolver is stopped: no DNS filtering at all.',
     });
   } else {
+    const remoteFeedCount = config.enabledSourceIds.length + config.customListUrls.length;
     components.push({
       id: '1',
       labelFr: '1. Résolveur DNS local',
       labelEn: '1. Local DNS resolver',
-      state: config.enabledSourceIds.length === 0 ? 'degraded' : 'ok',
-      summaryFr: config.enabledSourceIds.length === 0 ? 'sources distantes vides' : 'actif, filtre',
-      summaryEn: config.enabledSourceIds.length === 0 ? 'no remote lists' : 'running, filtering',
-      detailFr: `${totalDomains} règles locales + ${config.enabledSourceIds.length} source(s) distante(s) · RR ${config.blockEchAndSvcb ? '64/65' : '65'} filtrés`,
-      detailEn: `${totalDomains} local rules + ${config.enabledSourceIds.length} remote feed(s) · RR ${config.blockEchAndSvcb ? '64/65' : '65'} filtered`,
+      state: remoteFeedCount === 0 ? 'degraded' : 'ok',
+      summaryFr: remoteFeedCount === 0 ? 'sources distantes vides' : 'actif, filtre',
+      summaryEn: remoteFeedCount === 0 ? 'no remote lists' : 'running, filtering',
+      detailFr: `${totalDomains} règles locales + ${remoteFeedCount} source(s) distante(s) · RR ${config.blockEchAndSvcb ? '64/65' : '65'} filtrés`,
+      detailEn: `${totalDomains} local rules + ${remoteFeedCount} remote feed(s) · RR ${config.blockEchAndSvcb ? '64/65' : '65'} filtered`,
       recoveredBy: '6, 7',
     });
   }
@@ -586,8 +587,8 @@ export function evaluateComponents(
     state: resolverRunning ? 'ok' : 'down',
     summaryFr: resolverRunning ? 'les deux services tournent' : 'arrêtés',
     summaryEn: resolverRunning ? 'both services running' : 'stopped',
-    detailFr: `blocker-guard ↔ blocker-resolver (${config.guardInterval}s / WatchdogSec=60s)`,
-    detailEn: `blocker-guard ↔ blocker-resolver (${config.guardInterval}s / WatchdogSec=60s)`,
+    detailFr: `blocker-guard ↔ blocker-resolver (${config.guardInterval}s / WatchdogSec=${Math.max(60, config.guardInterval * 3)}s)`,
+    detailEn: `blocker-guard ↔ blocker-resolver (${config.guardInterval}s / WatchdogSec=${Math.max(60, config.guardInterval * 3)}s)`,
     recoveredBy: 'each other, 7',
   });
 
@@ -607,15 +608,22 @@ export function evaluateComponents(
     recoveredBy: 'systemd',
   });
 
+  const auditWatchCount = profile.family === 'rhel' || profile.family === 'atomic' ? 26 : 25;
   components.push({
     id: '8',
     labelFr: '8. Journalisation auditd',
     labelEn: '8. auditd logging',
     state: auditInstalled ? 'ok' : 'degraded',
-    summaryFr: auditInstalled ? '20 watches configurés' : 'retiré',
-    summaryEn: auditInstalled ? '20 watches configured' : 'removed',
-    detailFr: '/etc/audit/rules.d/blocker-adulte.rules (inclut sysconfig/nftables & unlock-request)',
-    detailEn: '/etc/audit/rules.d/blocker-adulte.rules (incl. sysconfig/nftables & unlock-request)',
+    summaryFr: auditInstalled ? `${auditWatchCount} watches configurés` : 'retiré',
+    summaryEn: auditInstalled ? `${auditWatchCount} watches configured` : 'removed',
+    detailFr:
+      profile.family === 'rhel' || profile.family === 'atomic'
+        ? '/etc/audit/rules.d/blocker-adulte.rules (incl. sysconfig/nftables, blocker.conf & unlock-request)'
+        : '/etc/audit/rules.d/blocker-adulte.rules (incl. blocker.conf, 50-perso & edit-unlock-request)',
+    detailEn:
+      profile.family === 'rhel' || profile.family === 'atomic'
+        ? '/etc/audit/rules.d/blocker-adulte.rules (incl. sysconfig/nftables, blocker.conf & unlock-request)'
+        : '/etc/audit/rules.d/blocker-adulte.rules (incl. blocker.conf, 50-perso & edit-unlock-request)',
     recoveredBy: '—',
   });
 

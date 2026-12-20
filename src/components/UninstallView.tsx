@@ -49,14 +49,24 @@ export function UninstallView({
 
   const handleCheckPartner = async (e: React.FormEvent) => {
     e.preventDefault();
-    const digest = await sha256Hex(partnerAttempt);
-    if (digest === config.partnerPasswordHash) {
-      setPartnerError('');
-      setPartnerAttempt('');
-      onVerifyPartner();
-    } else {
+    try {
+      const digest = await sha256Hex(partnerAttempt);
+      if (digest === config.partnerPasswordHash) {
+        setPartnerError('');
+        setPartnerAttempt('');
+        onVerifyPartner();
+      } else {
+        setPartnerError(
+          m(lang, 'Phrase tierce invalide (SHA-256 différent).', 'Invalid partner passphrase (SHA-256 mismatch).')
+        );
+      }
+    } catch {
       setPartnerError(
-        m(lang, 'Phrase tierce invalide (SHA-256 différent).', 'Invalid partner passphrase (SHA-256 mismatch).')
+        m(
+          lang,
+          'SHA-256 indisponible hors HTTPS/localhost.',
+          'SHA-256 requires HTTPS or localhost.'
+        )
       );
     }
   };
@@ -103,9 +113,9 @@ export function UninstallView({
       titleFr: 'Phase 4 — initramfs, nftables (v4+v6), auditd, utilisateur',
       titleEn: 'Phase 4 — initramfs, nftables (v4+v6), auditd, user',
       descFr:
-        'Retire le hook initramfs et reconstruit l’image, supprime les 5 tables nftables, la ligne d’inclusion, auditd et l’utilisateur blocker-adulte.',
+        'Retire le hook initramfs et reconstruit l’image, supprime les 6 tables nftables, la ligne d’inclusion, auditd et l’utilisateur blocker-adulte.',
       descEn:
-        'Removes the initramfs hook and rebuilds the image, deletes all 5 nftables tables, include line, auditd rules, and blocker-adulte user.',
+        'Removes the initramfs hook and rebuilds the image, deletes all 6 nftables tables, include line, auditd rules, and blocker-adulte user.',
       noteFr: 'Après cette phase, la résolution DNS redevient normale.',
       noteEn: 'After this phase, DNS resolution returns to normal.',
     },
@@ -244,8 +254,8 @@ export function UninstallView({
                     ? m(lang, 'Délai écoulé : les phases peuvent être exécutées.', 'Delay elapsed: phases are unlocked.')
                     : m(
                         lang,
-                        `Demande enregistrée : environ ${coolingRemainingHours.toFixed(1)} h restante(s) (désactivez le délai dans Configuration pour tester les 4 phases immédiatement).`,
-                        `Request recorded: ~${coolingRemainingHours.toFixed(1)} h remaining (set delay to 0 h in Configuration to test all 4 phases immediately).`
+                        `Demande enregistrée : environ ${coolingRemainingHours.toFixed(1)} h restante(s) (désactivez le délai dans « Durcissement & OS » pour tester les 4 phases immédiatement).`,
+                        `Request recorded: ~${coolingRemainingHours.toFixed(1)} h remaining (set delay to 0 h in "Hardening & OS" to test all 4 phases immediately).`
                       )}
                 </p>
               )}

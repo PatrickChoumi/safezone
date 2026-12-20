@@ -51,16 +51,26 @@ export function ConfigView({ lang, config, onChange }: ConfigViewProps) {
       );
       return;
     }
-    const digest = await sha256Hex(partnerPw);
-    update({ partnerPasswordHash: digest });
-    setPartnerPw('');
-    setHashFeedback(
-      m(
-        lang,
-        'Empreinte SHA-256 enregistrée (le mot de passe en clair n’est jamais stocké).',
-        'SHA-256 digest saved (plaintext passphrase is never stored).'
-      )
-    );
+    try {
+      const digest = await sha256Hex(partnerPw);
+      update({ partnerPasswordHash: digest });
+      setPartnerPw('');
+      setHashFeedback(
+        m(
+          lang,
+          'Empreinte SHA-256 enregistrée (le mot de passe en clair n’est jamais stocké).',
+          'SHA-256 digest saved (plaintext passphrase is never stored).'
+        )
+      );
+    } catch {
+      setHashFeedback(
+        m(
+          lang,
+          'SHA-256 indisponible hors HTTPS/localhost. Ouvrez la console via localhost ou HTTPS.',
+          'SHA-256 requires HTTPS or localhost. Open the console over localhost or HTTPS.'
+        )
+      );
+    }
   };
 
   const profiles: { id: StrictnessProfile; labelFr: string; labelEn: string; descFr: string; descEn: string }[] = [

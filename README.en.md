@@ -1,5 +1,7 @@
 # blocker-adulte
 
+> **Current version note (v3):** this repository now ships an **interactive web console (React / TypeScript / Vite)** that generates a plain-text standalone Bash installer (`install-safezone-hardened.sh`) targeting Debian/Ubuntu, Fedora/RHEL, Silverblue/Atomic, Arch, openSUSE, and Alpine. The current test suite runs via `npm run check` ([tests/verify_all.mjs](tests/verify_all.mjs)). The remainder of this document reflects the historical CLI / `.deb` architecture.
+
 Adult-content blocking for a personal Linux machine, **persistent and spread
 across eight independent components**.
 

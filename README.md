@@ -1,5 +1,7 @@
 # blocker-adulte
 
+> **Note sur la version actuelle (v3) :** ce dépôt embarque désormais une **console web interactive (React / TypeScript / Vite)** qui génère un installateur Bash autonome et en clair (`install-safezone-hardened.sh`) ciblant Debian/Ubuntu, Fedora/RHEL, Silverblue/Atomic, Arch, openSUSE et Alpine. La suite de tests actuelle s'exécute via `npm run check` ([tests/verify_all.mjs](tests/verify_all.mjs)). Le reste de ce document décrit l'architecture historique CLI / `.deb` de référence.
+
 Blocage de contenu adulte pour une machine Linux personnelle, **persistant et
 distribué sur huit composants indépendants**.
 
