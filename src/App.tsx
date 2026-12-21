@@ -235,8 +235,8 @@ export function App() {
     setState((prev) => {
       const entry = pushLog(
         'blocker-selfheal',
-        'Simulation restaurée : les huit composants sont réactivés',
-        'Simulation restored: all eight components re-enabled'
+        'Simulation restaurée : les neuf composants sont réactivés',
+        'Simulation restored: all nine components re-enabled'
       );
       return { ...prev, uninstall: INITIAL_UNINSTALL_STATE, repairLog: [entry, ...prev.repairLog].slice(0, 20) };
     });

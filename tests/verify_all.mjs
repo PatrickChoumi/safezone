@@ -806,9 +806,33 @@ if echo "$*" | grep -q 'duckduckgo\\.com'; then echo '52.142.124.215'; exit 0; f
 echo '0.0.0.0'
 `
   );
+  const okBaseDir = path.join(sbox, 'healthy-baseline');
+  fs.mkdirSync(okBaseDir, { recursive: true });
+  const okConf = path.join(sbox, 'healthy-blocker.conf');
+  const okConfBase = path.join(okBaseDir, 'blocker.conf');
+  const okConfHash = path.join(okBaseDir, 'blocker.conf.sha256');
+  const okConfBody = 'BLOCKER_SAFESEARCH="oui"\nBLOCKER_BLOCK_TUNNELS="oui"\n';
+  const okPerso = path.join(sbox, 'healthy-50-perso.conf');
+  const okPersoBase = path.join(okBaseDir, '50-perso.conf');
+  const okPersoHash = path.join(okBaseDir, '50-perso.conf.sha256');
+  const okPersoBody = 'address=/example.com/#\n';
+  fs.writeFileSync(okConf, okConfBody);
+  fs.writeFileSync(okConfBase, okConfBody);
+  fs.writeFileSync(okConfHash, `${crypto.createHash('sha256').update(okConfBody).digest('hex')}  ${okConfBase}\n`);
+  fs.writeFileSync(okPerso, okPersoBody);
+  fs.writeFileSync(okPersoBase, okPersoBody);
+  fs.writeFileSync(okPersoHash, `${crypto.createHash('sha256').update(okPersoBody).digest('hex')}  ${okPersoBase}\n`);
   const fOk = writeExec(
     path.join(sbox, 'audit-ok.sh'),
-    bg.buildAuditScript(false).replaceAll('/var/lib/blocker-adulte/blocklists/05-safesearch.conf', ssFile)
+    bg
+      .buildAuditScript(false)
+      .replaceAll('/etc/blocker-adulte/blocker.conf', okConf)
+      .replaceAll('/var/lib/blocker-adulte/baseline/blocker.conf.sha256', okConfHash)
+      .replaceAll('/var/lib/blocker-adulte/baseline/blocker.conf', okConfBase)
+      .replaceAll('/var/lib/blocker-adulte/baseline/50-perso.conf.sha256', okPersoHash)
+      .replaceAll('/var/lib/blocker-adulte/baseline/50-perso.conf', okPersoBase)
+      .replaceAll('/var/lib/blocker-adulte/blocklists/50-perso.conf', okPerso)
+      .replaceAll('/var/lib/blocker-adulte/blocklists/05-safesearch.conf', ssFile)
   );
   const rOk = spawnSync('bash', [fOk], {
     env: { ...process.env, PATH: `${mockBin}:${process.env.PATH}` },
@@ -1058,6 +1082,12 @@ if [[ "$1" == "-f" ]]; then echo "NFT: $2" >> "${logFile}"; exit 0; fi
   assert(rAdd1.status === 0 && rAdd1.stdout.includes('blocked badsite.com immediately'), 'blocker-edit add-domain is instant and normalizes URL');
   assert(fs.readFileSync(path.join(baseDir, 'blocker.conf'), 'utf8') === origConf, 'blocker-edit add-domain NEVER overwrites baseline blocker.conf');
   assert(fs.readFileSync(path.join(baseDir, 'blocker.conf.sha256'), 'utf8').startsWith(origHash), 'blocker-edit add-domain preserves baseline blocker.conf hash');
+  {
+    const pNow = fs.readFileSync(path.join(blDir, '50-perso.conf'), 'utf8');
+    const bNow = fs.readFileSync(path.join(baseDir, '50-perso.conf'), 'utf8');
+    const hNow = fs.readFileSync(path.join(baseDir, '50-perso.conf.sha256'), 'utf8');
+    assert(bNow === pNow && hNow.startsWith(crypto.createHash('sha256').update(pNow).digest('hex')), 'blocker-edit add-domain refreshes 50-perso baseline and its SHA-256 atomically');
+  }
 
   // Even while blocker.conf is tampered to 0h / empty hash, commit-config MUST enforce baseline locks!
   const rTamperCommit = spawnSync('bash', [f, 'commit-config'], { input: 'wrong\n', env, encoding: 'utf8' });
@@ -1083,6 +1113,11 @@ if [[ "$1" == "-f" ]]; then echo "NFT: $2" >> "${logFile}"; exit 0; fi
   const persoAfter = fs.readFileSync(path.join(blDir, '50-perso.conf'), 'utf8');
   assert(!persoAfter.includes('address=/a.b.com/#'), 'blocker-edit removed a.b.com');
   assert(persoAfter.includes('address=/axb.com/#'), 'blocker-edit dot-escaped sed preserved axb.com');
+  {
+    const bAfter = fs.readFileSync(path.join(baseDir, '50-perso.conf'), 'utf8');
+    const hAfter = fs.readFileSync(path.join(baseDir, '50-perso.conf.sha256'), 'utf8');
+    assert(!bAfter.includes('a.b.com') && bAfter === persoAfter && hAfter.startsWith(crypto.createHash('sha256').update(persoAfter).digest('hex')), 'blocker-edit remove-domain refreshes 50-perso baseline and its SHA-256');
+  }
 
   // Non-numeric unlock timestamp is rejected & reset
   fs.writeFileSync(path.join(stateDir, 'edit-unlock-request'), 'tampered-text');
@@ -1328,6 +1363,8 @@ echo '0.0.0.0'
       ['/etc/initramfs-tools', path.join(root, 'etc/initramfs-tools')],
       ['/etc/dracut.conf.d', path.join(root, 'etc/dracut.conf.d')],
       ['/etc/initcpio', path.join(root, 'etc/initcpio')],
+      ['/etc/mkinitcpio.conf.avant-blocker-adulte', path.join(root, 'etc/mkinitcpio.conf.avant-blocker-adulte')],
+      ['/etc/mkinitcpio.conf', path.join(root, 'etc/mkinitcpio.conf')],
       ['/etc/hosts', path.join(root, 'etc/hosts')],
       ['/usr/local/lib/blocker-adulte', path.join(root, 'usr/local/lib/blocker-adulte')],
       ['/usr/local/share/blocker-adulte', path.join(root, 'usr/local/share/blocker-adulte')],
@@ -1369,6 +1406,9 @@ echo '0.0.0.0'
     fs.mkdirSync(path.join(root, 'home'), { recursive: true });
     fs.mkdirSync(path.join(root, 'usr/sbin'), { recursive: true });
     fs.writeFileSync(path.join(root, 'etc/hosts'), '127.0.0.1 localhost\n');
+    if (fam === 'arch') {
+      fs.writeFileSync(path.join(root, 'etc/mkinitcpio.conf'), 'HOOKS=(base udev autodetect modconf block filesystems keyboard fsck)\n');
+    }
     const nftPersist = fam === 'rhel' || fam === 'atomic' ? 'etc/sysconfig/nftables.conf' : 'etc/nftables.conf';
     fs.writeFileSync(path.join(root, nftPersist), '# user existing rule\nflush ruleset\n');
 
@@ -1388,6 +1428,7 @@ echo '0.0.0.0'
     const cfg = {
       ...rp.applyStrictnessProfile(rp.DEFAULT_CONFIG, 'strict'),
       osFamily: fam,
+      mkinitcpioHook: fam === 'arch',
       coolingOffHours: 0,
       partnerPasswordHash: '',
     };
@@ -1421,6 +1462,12 @@ echo '0.0.0.0'
     }
     assert(log.includes('systemctl: enable nftables.service'), `e2e:${fam}: nftables.service enabled on boot`);
     assert(log.includes('nft: -c -f') && log.includes('blocker-adulte-boot.nft'), `e2e:${fam}: boot nft validated via nft -c -f`);
+    if (fam === 'arch') {
+      const mkConf = fs.readFileSync(path.join(root, 'etc/mkinitcpio.conf'), 'utf8');
+      assert(mkConf.includes('blocker-adulte'), `e2e:arch: blocker-adulte hook added to HOOKS`);
+      assert(fs.existsSync(path.join(root, 'etc/mkinitcpio.conf.avant-blocker-adulte')), `e2e:arch: mkinitcpio.conf backup created`);
+      assert(log.includes('mkinitcpio: -P'), `e2e:arch: mkinitcpio -P executed`);
+    }
     if (isAtomic) {
       assert(log.includes('restorecon:'), `e2e:atomic: SELinux restorecon executed`);
       assert(fs.existsSync(path.join(root, 'usr/local/sbin/blocker-os-upgrade')), `e2e:atomic: blocker-os-upgrade installed`);
@@ -1684,12 +1731,13 @@ if [[ "$url" == *dm.txt ]]; then cp "${feedFile}" "$out"; else cp "${hostsFeed}"
     const emptyBin = path.join(sboxAlp, 'bin');
     fs.mkdirSync(emptyBin, { recursive: true });
     writeExec(path.join(emptyBin, 'apk'), `#!/usr/bin/env bash\ntouch "${sboxAlp}/apk_ran"\n`);
-    writeExec(path.join(emptyBin, 'id'), '#!/usr/bin/env bash\necho 0\n');
+    writeExec(path.join(emptyBin, 'id'), '#!/bin/bash\necho 0\n');
     const alpScript = bg
       .buildSelfContainedInstaller({ ...rp.DEFAULT_CONFIG, osFamily: 'alpine' }, PERSONAL)
       .replace('[[ "$(id -u)" -eq 0 ]] || { echo "Must be run as root (sudo)." >&2; exit 1; }', '# bypass root');
     const alpFile = writeExec(path.join(sboxAlp, 'install-alpine.sh'), alpScript);
-    const rAlp = spawnSync('bash', [alpFile], { env: { PATH: `${emptyBin}:/usr/bin:/bin` }, encoding: 'utf8' });
+    assert(alpScript.includes('[[ ! -d /run/systemd/system ]]'), 'alpine guard also requires a running systemd (/run/systemd/system)');
+    const rAlp = spawnSync('/bin/bash', [alpFile], { env: { PATH: emptyBin }, encoding: 'utf8' });
     assert(rAlp.status === 1 && rAlp.stderr.includes('OpenRC without systemd'), 'alpine installer fails fast when systemctl is missing');
     assert(!fs.existsSync(path.join(sboxAlp, 'apk_ran')), 'alpine fail-fast aborts BEFORE running apk add');
 
@@ -1733,6 +1781,491 @@ if [[ "$url" == *dm.txt ]]; then cp "${feedFile}" "$out"; else cp "${hostsFeed}"
     assert(rPost.status === 0 && rPost.stdout.includes('SubState=running'), 'vm-preflight-test.sh --post exits 0 on healthy VM');
     const rBadGuard = spawnSync('bash', [vmFile, '--post'], { env: { ...process.env, MOCK_GUARD_STATE: 'activating', PATH: `${vmBin}:${process.env.PATH}` }, encoding: 'utf8' });
     assert(rBadGuard.status === 1 && rBadGuard.stdout.includes('SubState=activating'), 'vm-preflight-test.sh --post catches stuck blocker-guard Type=notify');
+  }
+
+  // 4w. Regression tests: selfheal baseline fallback, audit baseline/DNS strictness,
+  // apply-policies failures, manual uninstall completeness, snapshot abort & mkinitcpio rollback
+  {
+    // (1) selfheal verifies baseline via cmp when .sha256 is missing, regenerates hashes,
+    // logs repair failures, and locks blocker.conf + baseline + 50-perso files with chattr.
+    const sbox = path.join(tmp, 'sh-reg');
+    const mockBin = path.join(sbox, 'bin');
+    const runDir = path.join(sbox, 'run');
+    const stateDir = path.join(sbox, 'state');
+    const baseDir = path.join(stateDir, 'baseline');
+    const blDir = path.join(stateDir, 'blocklists');
+    fs.mkdirSync(mockBin, { recursive: true });
+    fs.mkdirSync(runDir, { recursive: true });
+    fs.mkdirSync(baseDir, { recursive: true });
+    fs.mkdirSync(blDir, { recursive: true });
+    const logFile = path.join(sbox, 'sh-reg.log');
+    writeExec(path.join(mockBin, 'logger'), `#!/usr/bin/env bash\necho "LOG: $*" >> "${logFile}"\n`);
+    writeExec(path.join(mockBin, 'systemctl'), `#!/usr/bin/env bash
+case "$1" in
+  is-enabled) echo enabled; exit 0 ;;
+  is-active) exit 3 ;;
+  start) exit 1 ;;
+  restart) exit 0 ;;
+esac
+exit 0
+`);
+    writeExec(path.join(mockBin, 'nft'), `#!/usr/bin/env bash
+if [[ "$1" == "list" ]]; then exit 1; fi
+if [[ "$1" == "-f" ]]; then echo "NFT: $2" >> "${logFile}"; exit 1; fi
+exit 0
+`);
+    writeExec(path.join(mockBin, 'chattr'), `#!/usr/bin/env bash\necho "CHATTR: $*" >> "${logFile}"\n`);
+    writeExec(path.join(mockBin, 'apply-pol-mock'), '#!/usr/bin/env bash\nexit 1\n');
+    const confPath = path.join(sbox, 'blocker.conf');
+    const persoPath = path.join(blDir, '50-perso.conf');
+    const cleanConf = 'BLOCKER_ATOMIC_OS="non"\nBLOCKER_BLOCK_TUNNELS="oui"\n';
+    const cleanPerso = 'address=/reddit.com/#\n';
+    fs.writeFileSync(path.join(baseDir, 'blocker.conf'), cleanConf);
+    fs.writeFileSync(path.join(baseDir, '50-perso.conf'), cleanPerso);
+    fs.writeFileSync(confPath, 'BLOCKER_ATOMIC_OS="non"\nBLOCKER_BLOCK_TUNNELS="non"\n');
+    fs.writeFileSync(persoPath, '');
+    const fSh = writeExec(
+      path.join(sbox, 'selfheal-reg.sh'),
+      bg
+        .buildSelfHealScript(false)
+        .replaceAll('/etc/blocker-adulte/blocker.conf', confPath)
+        .replaceAll('/var/lib/blocker-adulte', stateDir)
+        .replaceAll('/run/blocker-adulte', runDir)
+        .replaceAll('/usr/lib/blocker-adulte/blocker-apply-policies', path.join(mockBin, 'apply-pol-mock'))
+    );
+    const rSh = spawnSync('bash', [fSh], { env: { ...process.env, PATH: `${mockBin}:${process.env.PATH}` }, encoding: 'utf8' });
+    assert(rSh.status === 0, 'selfheal regression run exits 0 despite repair failures');
+    assert(fs.readFileSync(confPath, 'utf8') === cleanConf, 'selfheal restores blocker.conf using baseline cmp when .sha256 is missing');
+    assert(fs.readFileSync(persoPath, 'utf8') === cleanPerso, 'selfheal restores 50-perso.conf using baseline cmp when .sha256 is missing');
+    const confHashFile = path.join(baseDir, 'blocker.conf.sha256');
+    const persoHashFile = path.join(baseDir, '50-perso.conf.sha256');
+    assert(
+      fs.existsSync(confHashFile) &&
+        fs.readFileSync(confHashFile, 'utf8').startsWith(crypto.createHash('sha256').update(cleanConf).digest('hex')),
+      'selfheal regenerates blocker.conf.sha256 after restoring baseline'
+    );
+    assert(
+      fs.existsSync(persoHashFile) &&
+        fs.readFileSync(persoHashFile, 'utf8').startsWith(crypto.createHash('sha256').update(cleanPerso).digest('hex')),
+      'selfheal regenerates 50-perso.conf.sha256 after restoring baseline'
+    );
+    const shLog = fs.readFileSync(logFile, 'utf8');
+    assert(shLog.includes('REVERT: unauthorized change or deletion') && shLog.includes('blocker.conf'), 'selfheal logs REVERT for blocker.conf without hash');
+    assert(shLog.includes('50-perso.conf'), 'selfheal logs REVERT for 50-perso.conf without hash');
+    assert(shLog.includes('ERROR: blocker-apply-policies failed during self-heal'), 'selfheal logs blocker-apply-policies failure');
+    assert(shLog.includes('ERROR: failed to reload /etc/nftables/blocker-adulte.nft'), 'selfheal logs nftables reload failure');
+    assert(shLog.includes('ERROR: failed to start blocker-resolver.service'), 'selfheal logs systemd start failure');
+    for (const locked of [
+      confPath,
+      persoPath,
+      path.join(baseDir, 'blocker.conf'),
+      path.join(baseDir, 'blocker.conf.sha256'),
+      path.join(baseDir, '50-perso.conf'),
+      path.join(baseDir, '50-perso.conf.sha256'),
+    ]) {
+      assert(shLog.includes(`CHATTR: +i ${locked}`), `selfheal re-applies chattr +i on ${locked}`);
+    }
+  }
+
+  {
+    // (2) blocker-audit: baseline without hash, missing baseline with hash, and empty/NXDOMAIN DNS
+    const sbox = path.join(tmp, 'audit-reg2');
+    const mbin = path.join(sbox, 'bin');
+    const baseDir = path.join(sbox, 'baseline');
+    fs.mkdirSync(mbin, { recursive: true });
+    fs.mkdirSync(baseDir, { recursive: true });
+    writeExec(path.join(mbin, 'systemctl'), '#!/usr/bin/env bash\nexit 0\n');
+    writeExec(
+      path.join(mbin, 'nft'),
+      `#!/usr/bin/env bash
+case "$*" in
+  *"ip blocker_adulte_nat"*) echo 'table ip blocker_adulte_nat { chain output { meta l4proto { tcp, udp } th dport 53 redirect to :53; } }' ;;
+  *"inet blocker_adulte_tunnels"*) echo 'table inet blocker_adulte_tunnels { chain output { udp dport 51820 drop; } }' ;;
+  *"inet blocker_adulte"*) echo 'table inet blocker_adulte { chain output { tcp dport 853 reject with tcp reset; } }' ;;
+esac
+exit 0
+`
+    );
+    writeExec(path.join(mbin, 'timeout'), '#!/usr/bin/env bash\nexit 1\n');
+    writeExec(path.join(mbin, 'auditctl'), '#!/usr/bin/env bash\nexit 0\n');
+    const confPath = path.join(sbox, 'blocker.conf');
+    const confBody = 'BLOCKER_SAFESEARCH="non"\nBLOCKER_BLOCK_TUNNELS="non"\n';
+    fs.writeFileSync(confPath, confBody);
+    const baseConf = path.join(baseDir, 'blocker.conf');
+    const baseHash = path.join(baseDir, 'blocker.conf.sha256');
+    const persoTarget = path.join(sbox, '50-perso.conf');
+    const persoBase = path.join(baseDir, '50-perso.conf');
+    const persoHash = path.join(baseDir, '50-perso.conf.sha256');
+    fs.writeFileSync(persoTarget, '');
+    fs.writeFileSync(persoBase, '');
+    const patchAudit = (script) =>
+      script
+        .replaceAll('/etc/blocker-adulte/blocker.conf', confPath)
+        .replaceAll('/var/lib/blocker-adulte/baseline/blocker.conf.sha256', baseHash)
+        .replaceAll('/var/lib/blocker-adulte/baseline/blocker.conf', baseConf)
+        .replaceAll('/var/lib/blocker-adulte/baseline/50-perso.conf.sha256', persoHash)
+        .replaceAll('/var/lib/blocker-adulte/baseline/50-perso.conf', persoBase)
+        .replaceAll('/var/lib/blocker-adulte/blocklists/50-perso.conf', persoTarget);
+    writeExec(
+      path.join(mbin, 'dig'),
+      `#!/usr/bin/env bash
+if echo "$*" | grep -qE 'TYPE64|TYPE65'; then exit 0; fi
+echo '0.0.0.0'
+`
+    );
+    const auditScript = patchAudit(bg.buildAuditScript(false));
+    const af = writeExec(path.join(sbox, 'audit-reg2.sh'), auditScript);
+    const envA = { ...process.env, PATH: `${mbin}:${process.env.PATH}` };
+    // Baseline present, hash missing, target tampered -> must fail via cmp
+    fs.writeFileSync(baseConf, confBody);
+    fs.writeFileSync(confPath, 'BLOCKER_SAFESEARCH="non"\nBLOCKER_BLOCK_TUNNELS="oui"\n');
+    fs.rmSync(baseHash, { force: true });
+    fs.rmSync(persoHash, { force: true });
+    const rBaseTamper = spawnSync('bash', [af], { env: envA, encoding: 'utf8' });
+    assert(
+      rBaseTamper.status === 1 && rBaseTamper.stdout.includes('TAMPER: blocker.conf differs from baseline'),
+      'blocker-audit fails on baseline mismatch even when .sha256 is absent'
+    );
+    // Matching baseline without hash -> healthy audit passes
+    fs.writeFileSync(confPath, confBody);
+    const rBaseOk = spawnSync('bash', [af], { env: envA, encoding: 'utf8' });
+    assert(
+      rBaseOk.status === 0 && rBaseOk.stdout.includes('blocker.conf integrity matches protected baseline'),
+      'blocker-audit passes with matching baseline when .sha256 is absent'
+    );
+    // Hash exists but baseline missing -> explicit TAMPER failure
+    fs.rmSync(baseConf, { force: true });
+    fs.writeFileSync(baseHash, `${'0'.repeat(64)}  ${confPath}\n`);
+    const rBaseMissing = spawnSync('bash', [af], { env: envA, encoding: 'utf8' });
+    assert(
+      rBaseMissing.status === 1 && rBaseMissing.stdout.includes('TAMPER: baseline blocker.conf is MISSING while its hash exists'),
+      'blocker-audit fails when baseline copy is missing while its hash exists'
+    );
+    // Empty/NXDOMAIN answer must never be accepted as blocked
+    fs.writeFileSync(baseConf, confBody);
+    fs.rmSync(baseHash, { force: true });
+    writeExec(
+      path.join(mbin, 'dig'),
+      `#!/usr/bin/env bash
+if echo "$*" | grep -qE 'TYPE64|TYPE65'; then exit 0; fi
+if echo "$*" | grep -q 'dns.google'; then exit 0; fi
+echo '0.0.0.0'
+`
+    );
+    const rNx = spawnSync('bash', [af], { env: envA, encoding: 'utf8' });
+    assert(
+      rNx.status === 1 &&
+        rNx.stdout.includes('DNS LEAK: dns.google returned empty/NXDOMAIN answer') &&
+        rNx.stdout.includes('systemd-resolved stub LEAK') &&
+        rNx.stdout.includes('Port 53 bypass check'),
+      'blocker-audit treats empty/NXDOMAIN DNS answers as leaks, not as blocked'
+    );
+    // Baseline copy AND hash both missing -> explicit TAMPER failure, never silent PASS
+    writeExec(
+      path.join(mbin, 'dig'),
+      `#!/usr/bin/env bash
+if echo "$*" | grep -qE 'TYPE64|TYPE65'; then exit 0; fi
+echo '0.0.0.0'
+`
+    );
+    fs.rmSync(baseConf, { force: true });
+    fs.rmSync(baseHash, { force: true });
+    const rNoBase = spawnSync('bash', [af], { env: envA, encoding: 'utf8' });
+    assert(
+      rNoBase.status === 1 && rNoBase.stdout.includes('TAMPER: baseline blocker.conf and its SHA-256 are MISSING'),
+      'blocker-audit fails when both baseline copy and its SHA-256 are missing'
+    );
+  }
+
+  {
+    // (3) apply-policies fails loudly on missing template / uncreatable dir / install failure, logs REPAIR only on success
+    const sbox = path.join(tmp, 'pol-fail');
+    const root = path.join(sbox, 'root');
+    const mockBin = path.join(sbox, 'bin');
+    fs.mkdirSync(mockBin, { recursive: true });
+    fs.mkdirSync(path.join(root, 'etc/blocker-adulte'), { recursive: true });
+    const tplDir = path.join(root, 'usr/share/blocker-adulte/policies');
+    fs.mkdirSync(tplDir, { recursive: true });
+    fs.writeFileSync(path.join(root, 'etc/blocker-adulte/blocker.conf'), 'BLOCKER_BROWSERS="firefox"\n');
+    const logFile = path.join(sbox, 'pol-fail.log');
+    writeExec(path.join(mockBin, 'logger'), `#!/usr/bin/env bash\necho "LOG: $*" >> "${logFile}"\n`);
+    const pf = writeExec(
+      path.join(sbox, 'apply-fail.sh'),
+      bg
+        .buildApplyPoliciesScript(false)
+        .replaceAll('/etc/blocker-adulte', path.join(root, 'etc/blocker-adulte'))
+        .replaceAll('/usr/share/blocker-adulte', path.join(root, 'usr/share/blocker-adulte'))
+        .replaceAll('/run/blocker-adulte', path.join(root, 'run/blocker-adulte'))
+        .replaceAll('/etc/firefox', path.join(root, 'etc/firefox'))
+        .replaceAll('/etc/opt/chrome', path.join(root, 'etc/opt/chrome'))
+        .replaceAll('/etc/chromium', path.join(root, 'etc/chromium'))
+        .replaceAll('/etc/opt/chromium', path.join(root, 'etc/opt/chromium'))
+        .replaceAll('/etc/brave', path.join(root, 'etc/brave'))
+        .replaceAll('/etc/opt/edge', path.join(root, 'etc/opt/edge'))
+    );
+    const envP = { ...process.env, PATH: `${mockBin}:${process.env.PATH}` };
+    const rMissing = spawnSync('bash', [pf], { env: envP, encoding: 'utf8' });
+    const logMissing = fs.readFileSync(logFile, 'utf8');
+    assert(
+      rMissing.status === 1 && logMissing.includes('ERROR: policy template missing or empty') && !logMissing.includes('REPAIR:'),
+      'apply-policies exits 1 and logs ERROR (no REPAIR) when template is missing/empty'
+    );
+    // Destination parent exists as a regular file -> install -d must fail
+    fs.writeFileSync(path.join(tplDir, 'firefox-policies.json'), '{"ok":true}\n');
+    fs.mkdirSync(path.join(root, 'etc'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'etc/firefox'), 'not-a-directory\n');
+    fs.writeFileSync(logFile, '');
+    const rNoDir = spawnSync('bash', [pf], { env: envP, encoding: 'utf8' });
+    const logNoDir = fs.readFileSync(logFile, 'utf8');
+    assert(
+      rNoDir.status === 1 && logNoDir.includes('ERROR: cannot create policy directory'),
+      'apply-policies exits 1 when policy directory cannot be created'
+    );
+    fs.rmSync(path.join(root, 'etc/firefox'));
+    // Simulate install -m 0644 failure (e.g. read-only / immutable policy destination)
+    const failInstall = writeExec(
+      path.join(mockBin, 'install'),
+      `#!/usr/bin/env bash
+if [[ "$1" == "-m" && "$2" == "0644" ]]; then echo "simulated install failure" >&2; exit 1; fi
+exec /usr/bin/install "$@"
+`
+    );
+    fs.writeFileSync(logFile, '');
+    const rInstFail = spawnSync('bash', [pf], { env: envP, encoding: 'utf8' });
+    const logInstFail = fs.readFileSync(logFile, 'utf8');
+    assert(
+      rInstFail.status === 1 && logInstFail.includes('ERROR: failed to install policy'),
+      'apply-policies exits 1 when policy install fails'
+    );
+    fs.rmSync(failInstall);
+    // Success path
+    fs.writeFileSync(logFile, '');
+    const rOk = spawnSync('bash', [pf], { env: envP, encoding: 'utf8' });
+    const logOk = fs.readFileSync(logFile, 'utf8');
+    assert(
+      rOk.status === 0 &&
+        fs.readFileSync(path.join(root, 'etc/firefox/policies/policies.json'), 'utf8') === '{"ok":true}\n' &&
+        logOk.includes('REPAIR: restored policy'),
+      'apply-policies deploys policy and logs REPAIR only on success'
+    );
+  }
+
+  {
+    // (4) Manual uninstall procedure completeness & mkinitcpio backup handling
+    const manualArch = gn.buildManualUninstallProcedure({ ...rp.DEFAULT_CONFIG, osFamily: 'arch' }, 'fr');
+    assert(
+      manualArch.includes('# Phase 1') && manualArch.includes('# Phase 2') && manualArch.includes('# Phase 3') && manualArch.includes('# Phase 4'),
+      'manual uninstall procedure contains all 4 phases'
+    );
+    assert(
+      manualArch.includes('/etc/blocker-adulte/blocker.conf') &&
+        manualArch.includes('/var/lib/blocker-adulte/baseline/blocker.conf') &&
+        manualArch.includes('/var/lib/blocker-adulte/baseline/blocker.conf.sha256') &&
+        manualArch.includes('/var/lib/blocker-adulte/baseline/50-perso.conf') &&
+        manualArch.includes('/var/lib/blocker-adulte/baseline/50-perso.conf.sha256'),
+      'manual uninstall lifts immutability on blocker.conf and baseline copies/hashes'
+    );
+    assert(
+      manualArch.includes('/etc/initcpio/install/blocker-adulte') &&
+        manualArch.includes('/etc/initcpio/hooks/blocker-adulte') &&
+        manualArch.includes('cp -a /etc/mkinitcpio.conf.avant-blocker-adulte /etc/mkinitcpio.conf') &&
+        !manualArch.includes('sudo rm -rf /etc/mkinitcpio.conf.avant-blocker-adulte'),
+      'manual arch uninstall restores mkinitcpio.conf backup before deleting it'
+    );
+    const manualDeb = gn.buildManualUninstallProcedure({ ...rp.DEFAULT_CONFIG, osFamily: 'debian' }, 'en');
+    assert(
+      manualDeb.includes('/etc/initramfs-tools/hooks/blocker-adulte') &&
+        manualDeb.includes('update-initramfs -u') &&
+        manualDeb.includes('deluser --system blocker-adulte') &&
+        manualDeb.includes("sed -i '/blocker-adulte/d' /etc/nftables.conf") &&
+        manualDeb.includes('augenrules --load') &&
+        manualDeb.includes('systemctl restart systemd-resolved'),
+      'manual debian uninstall includes initramfs, nft persist, auditd, user and resolver cleanup'
+    );
+    const unArch = bg.buildHardenedUninstallScript({ ...rp.DEFAULT_CONFIG, osFamily: 'atomic' });
+    assert(
+      unArch.includes('/etc/blocker-adulte/blocker.conf') &&
+        unArch.includes('/var/lib/blocker-adulte/baseline/blocker.conf.sha256') &&
+        unArch.includes('/var/lib/blocker-adulte/baseline/50-perso.conf.sha256'),
+      'blocker-uninstall phase 2 lifts immutability on blocker.conf and baseline hashes'
+    );
+  }
+
+  {
+    // (5) Installer aborts BEFORE any mutation when the pre-install snapshot fails (non-root only)
+    if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+      const sbox = path.join(tmp, 'snapfail');
+      const root = path.join(sbox, 'root');
+      const mockBin = path.join(root, 'mock-bin');
+      fs.mkdirSync(mockBin, { recursive: true });
+      fs.mkdirSync(path.join(root, 'run'), { recursive: true });
+      fs.mkdirSync(path.join(root, 'etc/NetworkManager/dispatcher.d'), { recursive: true });
+      fs.mkdirSync(path.join(root, 'etc/opensnitchd/rules'), { recursive: true });
+      fs.mkdirSync(path.join(root, 'home'), { recursive: true });
+      const hostsPath = path.join(root, 'etc/hosts');
+      fs.writeFileSync(hostsPath, '127.0.0.1 localhost\n');
+      fs.writeFileSync(path.join(root, 'etc/nftables.conf'), 'flush ruleset\n');
+      const cmdLog = path.join(sbox, 'cmds.log');
+      for (const tool of ['apt-get', 'useradd', 'userdel', 'groupdel', 'deluser', 'augenrules', 'restorecon', 'update-initramfs', 'chattr', 'logger', 'NetworkManager']) {
+        writeExec(path.join(mockBin, tool), `#!/usr/bin/env bash\necho "${tool}: $*" >> "${cmdLog}"\nexit 0\n`);
+      }
+      writeExec(path.join(mockBin, 'dnsmasq'), `#!/usr/bin/env bash\necho "dnsmasq: $*" >> "${cmdLog}"\nexit 0\n`);
+      writeExec(path.join(mockBin, 'nft'), `#!/usr/bin/env bash\necho "nft: $*" >> "${cmdLog}"\nexit 0\n`);
+      writeExec(path.join(mockBin, 'systemctl'), `#!/usr/bin/env bash\necho "systemctl: $*" >> "${cmdLog}"\nexit 0\n`);
+      writeExec(path.join(mockBin, 'getent'), '#!/usr/bin/env bash\nexit 0\n');
+      writeExec(path.join(mockBin, 'dig'), '#!/usr/bin/env bash\necho "0.0.0.0"\n');
+      writeExec(path.join(mockBin, 'curl'), '#!/usr/bin/env bash\nexit 22\n');
+      writeExec(path.join(mockBin, 'timeout'), '#!/usr/bin/env bash\nexit 1\n');
+      writeExec(path.join(mockBin, 'auditctl'), '#!/usr/bin/env bash\nexit 0\n');
+      fs.chmodSync(hostsPath, 0o000);
+      const cfg = { ...rp.applyStrictnessProfile(rp.DEFAULT_CONFIG, 'strict'), osFamily: 'debian', coolingOffHours: 0, partnerPasswordHash: '' };
+      const instPath = writeExec(path.join(sbox, 'install.sh'), rewritePaths(bg.buildSelfContainedInstaller(cfg, PERSONAL), root));
+      const r = spawnSync('bash', [instPath], { env: { ...process.env, PATH: `${mockBin}:${process.env.PATH}` }, encoding: 'utf8' });
+      fs.chmodSync(hostsPath, 0o644);
+      assert(r.status !== 0, 'snapshot failure: installer exits non-zero');
+      assert(
+        r.stderr.includes('failed to snapshot') && r.stderr.includes('aborting before any change'),
+        'snapshot failure: explicit abort message before mutations'
+      );
+      assert(!fs.existsSync(cmdLog) || !fs.readFileSync(cmdLog, 'utf8').includes('apt-get:'), 'snapshot failure: package manager never invoked');
+      assert(!fs.existsSync(path.join(root, 'etc/blocker-adulte')), 'snapshot failure: no SafeZone files created');
+      assert(fs.readFileSync(path.join(root, 'etc/nftables.conf'), 'utf8') === 'flush ruleset\n', 'snapshot failure: user nftables.conf untouched');
+      assert(!r.stderr.includes('[ROLLBACK] Complete') && !r.stderr.includes('Installation failed'), 'snapshot failure: rollback not triggered because nothing mutated');
+    }
+  }
+
+  {
+    // (6) Arch mkinitcpio failure restores /etc/mkinitcpio.conf, removes its backup and triggers rollback
+    const sbox = path.join(tmp, 'arch-mkfail');
+    const root = path.join(sbox, 'root');
+    const mockBin = path.join(root, 'mock-bin');
+    fs.mkdirSync(mockBin, { recursive: true });
+    fs.mkdirSync(path.join(root, 'run'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'etc/NetworkManager/dispatcher.d'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'etc/opensnitchd/rules'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'home'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'etc/hosts'), '127.0.0.1 localhost\n');
+    fs.writeFileSync(path.join(root, 'etc/nftables.conf'), 'flush ruleset\n');
+    const origMk = 'HOOKS=(base udev autodetect modconf block filesystems keyboard fsck)\n';
+    fs.writeFileSync(path.join(root, 'etc/mkinitcpio.conf'), origMk);
+    const cmdLog = path.join(sbox, 'cmds.log');
+    for (const tool of ['pacman', 'useradd', 'userdel', 'groupdel', 'deluser', 'augenrules', 'restorecon', 'update-initramfs', 'dracut', 'chattr', 'logger', 'NetworkManager']) {
+      writeExec(path.join(mockBin, tool), `#!/usr/bin/env bash\necho "${tool}: $*" >> "${cmdLog}"\nexit 0\n`);
+    }
+    writeExec(path.join(mockBin, 'mkinitcpio'), `#!/usr/bin/env bash\necho "mkinitcpio: $*" >> "${cmdLog}"\nexit 1\n`);
+    writeExec(path.join(mockBin, 'dnsmasq'), `#!/usr/bin/env bash\necho "dnsmasq: $*" >> "${cmdLog}"\nexit 0\n`);
+    writeExec(path.join(mockBin, 'nft'), `#!/usr/bin/env bash\necho "nft: $*" >> "${cmdLog}"\nexit 0\n`);
+    writeExec(path.join(mockBin, 'systemctl'), `#!/usr/bin/env bash\necho "systemctl: $*" >> "${cmdLog}"\nexit 0\n`);
+    writeExec(path.join(mockBin, 'getent'), '#!/usr/bin/env bash\nexit 0\n');
+    writeExec(path.join(mockBin, 'dig'), '#!/usr/bin/env bash\necho "0.0.0.0"\n');
+    writeExec(path.join(mockBin, 'curl'), '#!/usr/bin/env bash\nexit 22\n');
+    writeExec(path.join(mockBin, 'timeout'), '#!/usr/bin/env bash\nexit 1\n');
+    writeExec(path.join(mockBin, 'auditctl'), '#!/usr/bin/env bash\nexit 0\n');
+    const cfg = {
+      ...rp.applyStrictnessProfile(rp.DEFAULT_CONFIG, 'strict'),
+      osFamily: 'arch',
+      mkinitcpioHook: true,
+      coolingOffHours: 0,
+      partnerPasswordHash: '',
+    };
+    const instPath = writeExec(path.join(sbox, 'install.sh'), rewritePaths(bg.buildSelfContainedInstaller(cfg, PERSONAL), root));
+    const r = spawnSync('bash', [instPath], { env: { ...process.env, PATH: `${mockBin}:${process.env.PATH}` }, encoding: 'utf8' });
+    assert(r.status !== 0, 'arch mkinitcpio failure: installer exits non-zero');
+    assert(r.stderr.includes('[initramfs] ERROR: mkinitcpio -P failed'), 'arch mkinitcpio failure: explicit initramfs error');
+    assert(r.stderr.includes('[ROLLBACK] Complete'), 'arch mkinitcpio failure: full rollback executed');
+    assert(fs.readFileSync(path.join(root, 'etc/mkinitcpio.conf'), 'utf8') === origMk, 'arch mkinitcpio failure: mkinitcpio.conf restored byte-for-byte');
+    assert(!fs.existsSync(path.join(root, 'etc/mkinitcpio.conf.avant-blocker-adulte')), 'arch mkinitcpio failure: newly-created mkinitcpio backup removed');
+    assert(!fs.existsSync(path.join(root, 'etc/initcpio/install/blocker-adulte')), 'arch mkinitcpio failure: initcpio hook removed on rollback');
+    assert(!fs.existsSync(path.join(root, 'etc/blocker-adulte')), 'arch mkinitcpio failure: blocker config removed on rollback');
+    assert(fs.readFileSync(path.join(root, 'etc/nftables.conf'), 'utf8') === 'flush ruleset\n', 'arch mkinitcpio failure: nftables.conf restored');
+  }
+
+  {
+    // (7) Reinstall rollback with pre-existing immutable nested files: recursive unlock, clean restore, re-lock
+    const sbox = path.join(tmp, 'immut-rollback');
+    const root = path.join(sbox, 'root');
+    const mockBin = path.join(root, 'mock-bin');
+    const markDir = path.join(sbox, 'imm-marks');
+    fs.mkdirSync(mockBin, { recursive: true });
+    fs.mkdirSync(markDir, { recursive: true });
+    fs.mkdirSync(path.join(root, 'run'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'etc/NetworkManager/dispatcher.d'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'etc/opensnitchd/rules'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'home'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'etc/blocker-adulte'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'etc/hosts'), '127.0.0.1 localhost\n');
+    fs.writeFileSync(path.join(root, 'etc/nftables.conf'), 'flush ruleset\n');
+    const origConf = 'BLOCKER_PROFILE="strict"\n';
+    const origConfPath = path.join(root, 'etc/blocker-adulte/blocker.conf');
+    fs.writeFileSync(origConfPath, origConf);
+    const keyOf = (p) => p.split('/').join('_');
+    const immMarker = path.join(markDir, keyOf(origConfPath));
+    fs.writeFileSync(immMarker, '');
+    const cmdLog = path.join(sbox, 'cmds.log');
+    writeExec(
+      path.join(mockBin, 'lsattr'),
+      `#!/usr/bin/env bash
+p="\${@: -1}"
+key="$(printf '%s' "$p" | tr '/' '_')"
+if [[ -e "${markDir}/$key" ]]; then
+  printf '%s %s\\n' '----i---------e-------' "$p"
+else
+  printf '%s %s\\n' '----------------------' "$p"
+fi
+`
+    );
+    writeExec(
+      path.join(mockBin, 'chattr'),
+      `#!/usr/bin/env bash
+mode="$1"; p="$2"
+key="$(printf '%s' "$p" | tr '/' '_')"
+if [[ "$mode" == "-i" ]]; then /usr/bin/rm -f "${markDir}/$key"; exit 0; fi
+if [[ "$mode" == "+i" ]]; then : > "${markDir}/$key"; exit 0; fi
+exit 0
+`
+    );
+    writeExec(
+      path.join(mockBin, 'rm'),
+      `#!/usr/bin/env bash
+for a in "$@"; do
+  [[ "$a" == -* ]] && continue
+  target="$a"
+  while IFS= read -r p; do
+    [[ -n "$p" ]] || continue
+    key="$(printf '%s' "$p" | tr '/' '_')"
+    if [[ -e "${markDir}/$key" ]]; then
+      echo "rm: cannot remove '$p': Operation not permitted" >&2
+      exit 1
+    fi
+  done < <( { printf '%s\\n' "$target"; [[ -d "$target" ]] && find "$target" -mindepth 1 -print 2>/dev/null; } )
+done
+exec /usr/bin/rm "$@"
+`
+    );
+    for (const tool of ['systemctl', 'nft', 'logger', 'restorecon']) {
+      writeExec(path.join(mockBin, tool), `#!/usr/bin/env bash\necho "${tool}: $*" >> "${cmdLog}"\nexit 0\n`);
+    }
+    writeExec(path.join(mockBin, 'apt-get'), `#!/usr/bin/env bash\necho "apt-get: $*" >> "${cmdLog}"\nexit 1\n`);
+    const cfg = { ...rp.applyStrictnessProfile(rp.DEFAULT_CONFIG, 'strict'), osFamily: 'debian', coolingOffHours: 0, partnerPasswordHash: '' };
+    const instPath = writeExec(path.join(sbox, 'install.sh'), rewritePaths(bg.buildSelfContainedInstaller(cfg, PERSONAL), root));
+    const r = spawnSync('bash', [instPath], { env: { ...process.env, PATH: `${mockBin}:${process.env.PATH}` }, encoding: 'utf8' });
+    assert(
+      r.status !== 0 && fs.readFileSync(cmdLog, 'utf8').includes('apt-get:'),
+      'immutable rollback: package failure aborts install'
+    );
+    assert(
+      r.stderr.includes('[ROLLBACK] Complete'),
+      'immutable rollback: rollback completes after recursively unlocking pre-existing immutable files'
+    );
+    assert(
+      fs.existsSync(origConfPath) && fs.readFileSync(origConfPath, 'utf8') === origConf,
+      'immutable rollback: pre-existing config restored byte-for-byte'
+    );
+    assert(
+      !fs.existsSync(path.join(root, 'etc/blocker-adulte/blocker-adulte')),
+      'immutable rollback: no nested duplicate when restoring snapshot directory'
+    );
+    assert(fs.existsSync(immMarker), 'immutable rollback: original immutable flag restored on nested file');
   }
 }
 
@@ -1802,8 +2335,29 @@ section('5. Evaluator & validator unit tests');
   const debInst = bg.buildSelfContainedInstaller({ ...rp.DEFAULT_CONFIG, osFamily: 'debian' }, PERSONAL);
   assert(debInst.includes('DEBIAN_FRONTEND=noninteractive apt-get install'), 'debian installer sets DEBIAN_FRONTEND on apt-get install');
   assert(!debInst.includes('cp -a "${TX_BACKUP}/." /'), 'rollback restores files individually without overwriting parent dir modes');
+  assert(
+    debInst.includes('sz_record_immutable_tree()') &&
+      debInst.includes('sz_clear_immutable_tree()') &&
+      debInst.includes('failed to remove ${p} before restore') &&
+      debInst.includes('children before parents'),
+    'rollback snapshots/clears nested immutable flags recursively and aborts restore on failed removal'
+  );
   const archInst = bg.buildSelfContainedInstaller({ ...rp.DEFAULT_CONFIG, osFamily: 'arch', mkinitcpioHook: true }, PERSONAL);
   assert(archInst.includes('/etc/mkinitcpio.conf.avant-blocker-adulte') && archInst.includes('run_latehook()'), 'arch installer edits mkinitcpio.conf with backup and uses run_latehook');
+  assert(
+    debInst.includes('if command -v update-initramfs >/dev/null 2>&1; then TX_INITRAMFS_TOUCHED=1; fi'),
+    'debian installer marks initramfs touched only when update-initramfs is available'
+  );
+  const rhelInst = bg.buildSelfContainedInstaller({ ...rp.DEFAULT_CONFIG, osFamily: 'rhel' }, PERSONAL);
+  assert(
+    rhelInst.includes('if command -v dracut >/dev/null 2>&1; then TX_INITRAMFS_TOUCHED=1; fi'),
+    'rhel installer marks initramfs touched only when dracut is available'
+  );
+  const archNoHookInst = bg.buildSelfContainedInstaller({ ...rp.DEFAULT_CONFIG, osFamily: 'arch', mkinitcpioHook: false }, PERSONAL);
+  assert(
+    !archNoHookInst.includes('TX_INITRAMFS_TOUCHED=1'),
+    'arch installer without mkinitcpio hook never marks initramfs touched'
+  );
 
   // Regression: convert_to_dnsmasq rejects bad.. / bad-. / bad.- across ALL 4 formats + supports punycode
   {

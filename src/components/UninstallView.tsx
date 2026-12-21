@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { CheckCircle2, Clock, Lock, RotateCcw, ShieldOff, Terminal } from 'lucide-react';
 import type { BlockerConfig, Lang, UninstallState } from '../types';
-import { PROTECTED_FILES, m, sha256Hex } from '../data/repoData';
+import { m, sha256Hex } from '../data/repoData';
 import { buildManualUninstallProcedure } from '../data/generators';
 import { CopyButton } from './CopyButton';
 
@@ -90,20 +90,22 @@ export function UninstallView({
       done: uninstall.phase2Done,
       titleFr: 'Phase 2 — levée de l’immuabilité des fichiers',
       titleEn: 'Phase 2 — lift file immutability',
-      descFr: `Retire chattr +i des ${PROTECTED_FILES.length} fichiers protégés (inclut Edge & tunnels). /etc/hosts n’est jamais supprimé.`,
-      descEn: `Removes chattr +i from all ${PROTECTED_FILES.length} protected files (incl. Edge & tunnels). /etc/hosts is never deleted.`,
+      descFr:
+        'Retire chattr +i des fichiers protégés (policies, nftables, blocker.conf et copies baseline, inclut Edge & tunnels). /etc/hosts n’est jamais supprimé.',
+      descEn:
+        'Removes chattr +i from protected files (policies, nftables, blocker.conf, and baseline copies; incl. Edge & tunnels). /etc/hosts is never deleted.',
       noteFr: 'Sans cette phase, ni le gestionnaire de paquets ni rm ne peuvent supprimer ces fichiers.',
       noteEn: 'Without this phase, neither the package manager nor rm can delete these files.',
     },
     {
       num: 3,
       done: uninstall.phase3Done,
-      titleFr: 'Phase 3 — retrait du paquet, unités et policies navigateur',
-      titleEn: 'Phase 3 — remove package, units, and browser policies',
+      titleFr: 'Phase 3 — fichiers, unités et policies navigateur',
+      titleEn: 'Phase 3 — files, units, and browser policies',
       descFr:
-        'Retire les policies Firefox/Chrome/Chromium/Brave/Edge, les binaires, les unités systemd et les liens pendants.',
+        'Retire les policies Firefox/Chrome/Chromium/Brave/Edge, les binaires, les unités systemd, les règles OpenSnitch et les liens pendants.',
       descEn:
-        'Removes Firefox/Chrome/Chromium/Brave/Edge policies, binaries, systemd units, and dangling enablement links.',
+        'Removes Firefox/Chrome/Chromium/Brave/Edge policies, binaries, systemd units, OpenSnitch rules, and dangling enablement links.',
       noteFr: 'Les répertoires de policies appartiennent aux navigateurs.',
       noteEn: 'Policy directories belong to the browsers themselves.',
     },
@@ -170,7 +172,7 @@ export function UninstallView({
             className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
           >
             <Terminal className="h-3.5 w-3.5" />
-            <span>{showManual ? m(lang, 'Masquer --manuel', 'Hide --manual') : m(lang, 'Voir --manuel', 'View --manual')}</span>
+            <span>{showManual ? m(lang, 'Masquer la procédure manuelle', 'Hide manual procedure') : m(lang, 'Voir la procédure manuelle', 'View manual procedure')}</span>
           </button>
           {(uninstall.optoutFlag || uninstall.unlockRequestedAt || uninstall.partnerVerified || completedCount > 0) && (
             <button
@@ -268,7 +270,7 @@ export function UninstallView({
         <section className="rounded-lg border border-slate-200 bg-white">
           <div className="flex items-center justify-between gap-4 border-b border-slate-200 px-5 py-3">
             <div className="text-sm font-semibold text-slate-900">
-              sudo blocker-uninstall --manual
+              {m(lang, 'Procédure manuelle équivalente (sans blocker-uninstall)', 'Equivalent manual procedure (without blocker-uninstall)')}
             </div>
             <CopyButton text={manualText} lang={lang} />
           </div>

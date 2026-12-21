@@ -51,7 +51,6 @@ export interface BlockerConfig {
     brave: boolean;
     edge: boolean;
   };
-  includeSnapFlatpakPaths: boolean;
   listsLastUpdatedDaysAgo: number;
   dockerDetected: boolean;
   coolingOffHours: 0 | 24 | 72 | 168;

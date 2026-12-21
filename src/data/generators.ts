@@ -33,7 +33,6 @@ export function buildBlockerConf(config: BlockerConfig): string {
 
   return [
     '# /etc/blocker-adulte/blocker.conf (SafeZone Hardened v3)',
-    `BLOCKER_LANG="${escapeBashDoubleQuoted(config.lang)}"`,
     `BLOCKER_PROFILE="${escapeBashDoubleQuoted(config.profile)}"`,
     `BLOCKER_ATOMIC_OS="${config.osFamily === 'atomic' ? 'oui' : 'non'}"`,
     `BLOCKER_MKINITCPIO_HOOK="${config.mkinitcpioHook ? 'oui' : 'non'}"`,
@@ -115,13 +114,13 @@ export function buildPersonalBlocklistConf(domains: string[], lang: Lang): strin
     lang === 'en'
       ? [
           '# blocker-adulte — personal blocklist',
-          '# Maintained by blocker-block. Never overwritten by list updates or self-heal.',
+          '# Maintained by blocker-edit. Never overwritten by list updates or self-heal.',
           '# Format: address=/domain/# blocks the domain AND all its subdomains.',
           '',
         ]
       : [
           '# blocker-adulte — liste de blocage personnelle',
-          '# Tenue par blocker-block. Jamais écrasée par les mises à jour ou le self-heal.',
+          '# Tenue par blocker-edit. Jamais écrasée par les mises à jour ou le self-heal.',
           '# Format : address=/domaine/# couvre le domaine ET tous ses sous-domaines.',
           '',
         ];
@@ -538,7 +537,7 @@ export function buildChromiumFamilyPolicy(
   }
   if (vendor === 'brave') {
     obj.TorDisabled = true;
-    obj.BraveVPNDisabled = 1;
+    obj.BraveVPNDisabled = true;
     obj.BraveRewardsDisabled = true;
     obj.BraveWalletDisabled = true;
   }
@@ -564,16 +563,24 @@ export function buildAuditdRules(isAtomic = false, osFamily: BlockerConfig['osFa
     '-w /etc/nftables/blocker-adulte.nft -p wa -k blocker-adulte-nftables',
     '-w /etc/nftables/blocker-adulte-boot.nft -p wa -k blocker-adulte-nftables',
     '-w /etc/nftables/blocker-adulte-tunnels.nft -p wa -k blocker-adulte-nftables',
-    '-w /etc/firefox/policies -p wa -k blocker-adulte-policies',
-    '-w /etc/opt/chrome/policies/managed -p wa -k blocker-adulte-policies',
-    '-w /etc/chromium/policies/managed -p wa -k blocker-adulte-policies',
-    '-w /etc/opt/chromium/policies/managed -p wa -k blocker-adulte-policies',
-    '-w /etc/brave/policies/managed -p wa -k blocker-adulte-policies',
-    '-w /etc/opt/edge/policies/managed -p wa -k blocker-adulte-policies',
-    `-w ${libDir} -p wa -k blocker-adulte-bin`,
+    '-w /etc/firefox/policies/policies.json -p wa -k blocker-adulte-policies',
+    '-w /etc/opt/chrome/policies/managed/blocker-adulte.json -p wa -k blocker-adulte-policies',
+    '-w /etc/chromium/policies/managed/blocker-adulte.json -p wa -k blocker-adulte-policies',
+    '-w /etc/opt/chromium/policies/managed/blocker-adulte.json -p wa -k blocker-adulte-policies',
+    '-w /etc/brave/policies/managed/blocker-adulte.json -p wa -k blocker-adulte-policies',
+    '-w /etc/opt/edge/policies/managed/blocker-adulte.json -p wa -k blocker-adulte-policies',
+    `-w ${libDir}/blocker-safesearch -p wa -k blocker-adulte-bin`,
+    `-w ${libDir}/blocker-list-update -p wa -k blocker-adulte-bin`,
+    `-w ${libDir}/blocker-guard -p wa -k blocker-adulte-bin`,
+    `-w ${libDir}/blocker-selfheal -p wa -k blocker-adulte-bin`,
+    `-w ${libDir}/blocker-apply-policies -p wa -k blocker-adulte-bin`,
+    `-w ${sbinDir}/blocker-audit -p wa -k blocker-adulte-bin`,
     `-w ${sbinDir}/blocker-uninstall -p wa -k blocker-adulte-bin`,
     `-w ${sbinDir}/blocker-edit -p wa -k blocker-adulte-bin`,
-    '-w /var/lib/blocker-adulte/baseline -p wa -k blocker-adulte-uninstall',
+    '-w /var/lib/blocker-adulte/baseline/blocker.conf -p wa -k blocker-adulte-uninstall',
+    '-w /var/lib/blocker-adulte/baseline/blocker.conf.sha256 -p wa -k blocker-adulte-uninstall',
+    '-w /var/lib/blocker-adulte/baseline/50-perso.conf -p wa -k blocker-adulte-uninstall',
+    '-w /var/lib/blocker-adulte/baseline/50-perso.conf.sha256 -p wa -k blocker-adulte-uninstall',
     '-w /var/lib/blocker-adulte/unlock-request -p wa -k blocker-adulte-uninstall',
     '-w /var/lib/blocker-adulte/edit-unlock-request -p wa -k blocker-adulte-uninstall',
     '-w /etc/NetworkManager/dispatcher.d/90-blocker-adulte -p wa -k blocker-adulte',
@@ -756,7 +763,24 @@ export function buildManualUninstallProcedure(config: BlockerConfig, lang: Lang)
   const shareDir = isAtomic ? '/usr/local/share/blocker-adulte' : '/usr/share/blocker-adulte';
   const sbinDir = isAtomic ? '/usr/local/sbin' : '/usr/sbin';
   const isEn = lang === 'en';
-  const files = PROTECTED_FILES.join(' \\\n        ');
+  const lockTargets = [
+    ...PROTECTED_FILES,
+    '/etc/blocker-adulte/blocker.conf',
+    '/var/lib/blocker-adulte/baseline',
+    '/var/lib/blocker-adulte/baseline/blocker.conf',
+    '/var/lib/blocker-adulte/baseline/blocker.conf.sha256',
+    '/var/lib/blocker-adulte/baseline/50-perso.conf',
+    '/var/lib/blocker-adulte/baseline/50-perso.conf.sha256',
+  ];
+  const files = lockTargets.join(' \\\n        ');
+  const initramfsPaths =
+    config.osFamily === 'debian'
+      ? ['/etc/initramfs-tools/hooks/blocker-adulte', '/etc/initramfs-tools/scripts/init-bottom/blocker-adulte']
+      : config.osFamily === 'rhel' || config.osFamily === 'suse'
+      ? ['/usr/lib/dracut/modules.d/99blocker-adulte']
+      : config.osFamily === 'arch'
+      ? ['/etc/initcpio/install/blocker-adulte', '/etc/initcpio/hooks/blocker-adulte']
+      : ['/etc/dracut.conf.d/99-blocker-adulte.conf'];
 
   return [
     isEn
@@ -780,7 +804,9 @@ export function buildManualUninstallProcedure(config: BlockerConfig, lang: Lang)
     isEn ? '# Phase 2 — lift immutability' : '# Phase 2 — lever l’immuabilité',
     `  sudo chattr -i ${files}`,
     '',
-    isEn ? '# Phase 3 — files, units, and browser policies' : '# Phase 3 — fichiers, unités et policies navigateur',
+    isEn
+      ? '# Phase 3 — browser policies, OpenSnitch rules, files and units'
+      : '# Phase 3 — policies navigateur, règles OpenSnitch, fichiers et unités',
     isAtomic
       ? '  # On Silverblue/Atomic, remove Flatpak overrides and /usr/local files:'
       : isEn
@@ -791,22 +817,38 @@ export function buildManualUninstallProcedure(config: BlockerConfig, lang: Lang)
     '  sudo flatpak override --system --nofilesystem=/etc/chromium/policies org.chromium.Chromium 2>/dev/null || true',
     '  sudo flatpak override --system --nofilesystem=/etc/brave/policies com.brave.Browser 2>/dev/null || true',
     '  sudo flatpak override --system --nofilesystem=/etc/opt/edge/policies com.microsoft.Edge 2>/dev/null || true',
+    '  for home in /home/*; do',
+    '      [ -d "$home" ] || continue',
+    '      sudo rm -f "$home/.var/app/org.mozilla.firefox/.mozilla/firefox/policies.json" \\',
+    '          "$home/.var/app/com.google.Chrome/config/google-chrome/policies/managed/blocker-adulte.json" \\',
+    '          "$home/.var/app/org.chromium.Chromium/config/chromium/policies/managed/blocker-adulte.json" \\',
+    '          "$home/.var/app/com.brave.Browser/config/brave/policies/managed/blocker-adulte.json" \\',
+    '          "$home/.var/app/com.microsoft.Edge/config/microsoft-edge/policies/managed/blocker-adulte.json"',
+    '  done',
     '  sudo rm -f /etc/firefox/policies/policies.json \\',
     '      /etc/opt/chrome/policies/managed/blocker-adulte.json \\',
     '      /etc/chromium/policies/managed/blocker-adulte.json \\',
     '      /etc/opt/chromium/policies/managed/blocker-adulte.json \\',
     '      /etc/brave/policies/managed/blocker-adulte.json \\',
     '      /etc/opt/edge/policies/managed/blocker-adulte.json \\',
+    '      /etc/dnsmasq.d/blocker-adulte.conf \\',
+    '      /etc/systemd/resolved.conf.d/blocker-adulte.conf \\',
+    '      /etc/nftables/blocker-adulte.nft /etc/nftables/blocker-adulte-boot.nft /etc/nftables/blocker-adulte-tunnels.nft \\',
     '      /etc/NetworkManager/dispatcher.d/90-blocker-adulte',
     '  sudo rm -f /etc/opensnitchd/rules/sz-deny-tor-stack.json /etc/opensnitchd/rules/sz-deny-vpn-binaries.json /etc/opensnitchd/rules/sz-deny-proxies.json /etc/opensnitchd/rules/sz-deny-unmanaged-browsers.json',
     `  sudo rm -rf ${libDir} ${shareDir} /etc/blocker-adulte`,
     `  sudo rm -f ${sbinDir}/blocker-audit ${sbinDir}/blocker-edit ${sbinDir}/blocker-uninstall ${sbinDir}/blocker-os-upgrade ${sbinDir}/blocker-lockdown-user`,
     '  sudo rm -f /etc/systemd/system/blocker-*.service /etc/systemd/system/blocker-*.timer /etc/systemd/system/blocker-*.path',
     '  sudo rm -f /etc/systemd/system/*.target.wants/blocker-*',
+    '  sudo systemctl daemon-reload',
     '',
     isEn ? '# Phase 4 — initramfs, nftables, auditd, system user' : '# Phase 4 — initramfs, nftables, auditd, utilisateur système',
-    ...(profile.initramfsPaths.length > 0
-      ? [`  sudo rm -rf ${profile.initramfsPaths.join(' ')}`]
+    `  sudo rm -rf ${initramfsPaths.join(' ')}${config.osFamily === 'arch' ? '' : ' /etc/mkinitcpio.conf.avant-blocker-adulte'}`,
+    ...(config.osFamily === 'arch'
+      ? [
+          '  # If the mkinitcpio backup exists, restore it before removing the backup:',
+          '  if [ -f /etc/mkinitcpio.conf.avant-blocker-adulte ]; then sudo cp -a /etc/mkinitcpio.conf.avant-blocker-adulte /etc/mkinitcpio.conf; sudo rm -f /etc/mkinitcpio.conf.avant-blocker-adulte; fi',
+        ]
       : []),
     isAtomic
       ? '  # If you previously enabled custom initramfs on Silverblue, disable it:\n  sudo rpm-ostree initramfs --disable'
@@ -821,7 +863,8 @@ export function buildManualUninstallProcedure(config: BlockerConfig, lang: Lang)
     '  sudo rm -f /etc/audit/rules.d/blocker-adulte.rules && sudo augenrules --load',
     '  sudo rm -rf /var/lib/blocker-adulte /run/blocker-adulte',
     `  sudo ${profile.userdelCommand}`,
-    '  sudo systemctl daemon-reload && sudo systemctl restart systemd-resolved',
+    '  sudo systemctl restart systemd-resolved',
+    `  sudo rm -f ${sbinDir}/blocker-uninstall`,
   ]
     .filter(Boolean)
     .join('\n');

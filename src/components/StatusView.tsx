@@ -112,18 +112,18 @@ export function StatusView({
         </div>
       </div>
 
-      {/* Eight components table */}
+      {/* Nine components table */}
       <section className="rounded-lg border border-slate-200 bg-white">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 px-5 py-4">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              {m(lang, 'Les huit composants', 'The eight components')}
+              {m(lang, 'Les neuf composants', 'The nine components')}
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
               {m(
                 lang,
-                'Reproduction fidèle de blocker-status · la simulation reflète la configuration et les phases de retrait.',
-                'Faithful mirror of blocker-status · state reflects current config and uninstall phases.'
+                'Simulation locale (aucune sonde réelle) · l’état reflète la configuration et les phases de retrait.',
+                'Local simulation (no live probes) · state reflects current config and uninstall phases.'
               )}
             </p>
           </div>
@@ -184,7 +184,7 @@ export function StatusView({
           <div className="flex items-center justify-between gap-4 border-b border-slate-200 px-5 py-4">
             <div>
               <h2 className="text-base font-semibold text-slate-900">
-                {m(lang, 'Sondes DNS (blocker-status --probe)', 'Live DNS probes (--probe)')}
+                {m(lang, 'Sondes DNS simulées', 'Simulated DNS probes')}
               </h2>
               <p className="mt-0.5 text-xs text-slate-500">
                 {m(
@@ -342,12 +342,20 @@ export function StatusView({
           <h2 className="text-base font-semibold text-slate-900">
             {m(lang, 'Ce qui ne protège pas', 'What does not protect you')}
           </h2>
-          {gaps.length === 0 ? (
+          {counts.ok === components.length ? (
             <p className="mt-3 text-sm text-emerald-700">
               {m(
                 lang,
-                'Rien à signaler : les huit composants sont opérationnels.',
-                'Nothing to report: all eight components are operational.'
+                'Rien à signaler : les neuf composants sont opérationnels.',
+                'Nothing to report: all nine components are operational.'
+              )}
+            </p>
+          ) : gaps.length === 0 ? (
+            <p className="mt-3 text-sm text-amber-800">
+              {m(
+                lang,
+                `${counts.degraded} composant(s) dégradé(s) et ${counts.down} hors service : consultez le tableau ci-dessus.`,
+                `${counts.degraded} degraded and ${counts.down} down component(s): see the table above.`
               )}
             </p>
           ) : (

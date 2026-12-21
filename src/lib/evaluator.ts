@@ -497,6 +497,10 @@ export function evaluateComponents(
       summaryEn: 'no browser selected',
       recoveredBy: '5, 6, 7',
     });
+    gaps.push({
+      fr: 'Aucun navigateur n’est sélectionné : aucune policy n’est déployée.',
+      en: 'No browser is selected: no policy is deployed.',
+    });
   } else if (policiesInPlace) {
     components.push({
       id: '3',
@@ -527,6 +531,10 @@ export function evaluateComponents(
       summaryEn: `0/${detectedBrowsers} in place`,
       recoveredBy: '5, 6, 7',
     });
+    gaps.push({
+      fr: 'Les policies navigateur ne sont pas en place.',
+      en: 'Browser policies are not in place.',
+    });
   }
 
   if (profile.initramfs === 'none') {
@@ -539,23 +547,43 @@ export function evaluateComponents(
       summaryEn: 'no generator',
       recoveredBy: '—',
     });
+    gaps.push({
+      fr: 'Aucun générateur initramfs : pas de blocage pré-démarrage sur cette distribution.',
+      en: 'No initramfs generator: no pre-boot blocking on this distribution.',
+    });
   } else if (initramfsInstalled) {
     const archMissingHook = profile.family === 'arch' && !config.mkinitcpioHook;
+    const atomicStagedOnly = profile.family === 'atomic';
     components.push({
       id: '4',
       labelFr: '4. Hook initramfs',
       labelEn: '4. Initramfs hook',
-      state: archMissingHook ? 'degraded' : 'ok',
+      state: archMissingHook || atomicStagedOnly ? 'degraded' : 'ok',
       summaryFr: archMissingHook
         ? `${profile.initramfs} — absent de HOOKS`
+        : atomicStagedOnly
+        ? `${profile.initramfs} — drop-in seul`
         : `${profile.initramfs} — prêt`,
       summaryEn: archMissingHook
         ? `${profile.initramfs} — missing from HOOKS`
+        : atomicStagedOnly
+        ? `${profile.initramfs} — drop-in only`
         : `${profile.initramfs} — ready`,
       detailFr: profile.initramfsRebuild,
       detailEn: profile.initramfsRebuild,
       recoveredBy: '—',
     });
+    if (atomicStagedOnly) {
+      gaps.push({
+        fr: 'Silverblue/Atomic : le drop-in dracut est posé, mais l’exécution nft pré-pivot nécessite un module dracut personnalisé et `rpm-ostree initramfs --enable`.',
+        en: 'Silverblue/Atomic: the dracut drop-in is staged, but pre-pivot nft execution needs a custom dracut module and `rpm-ostree initramfs --enable`.',
+      });
+    } else if (archMissingHook) {
+      gaps.push({
+        fr: 'Arch : le hook mkinitcpio n’est pas ajouté à HOOKS.',
+        en: 'Arch: the mkinitcpio hook is not added to HOOKS.',
+      });
+    }
   } else {
     components.push({
       id: '4',
@@ -608,7 +636,7 @@ export function evaluateComponents(
     recoveredBy: 'systemd',
   });
 
-  const auditWatchCount = profile.family === 'rhel' || profile.family === 'atomic' ? 26 : 25;
+  const auditWatchCount = profile.family === 'rhel' || profile.family === 'atomic' ? 34 : 33;
   components.push({
     id: '8',
     labelFr: '8. Journalisation auditd',

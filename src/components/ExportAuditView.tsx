@@ -41,7 +41,7 @@ export function ExportAuditView({ lang, config, personalDomains }: ExportAuditVi
   const artifacts: Record<string, { filename: string; label: string; content: string }> = {
     installer: {
       filename: 'install-safezone-hardened.sh',
-      label: m(lang, 'Installateur complet v3 (8 composants + initramfs)', 'Full v3 installer (8 components + initramfs)'),
+      label: m(lang, 'Installateur complet v3 (9 composants)', 'Full v3 installer (all 9 components)'),
       content: buildSelfContainedInstaller(config, personalDomains),
     },
     audit: {
@@ -137,8 +137,8 @@ export function ExportAuditView({ lang, config, personalDomains }: ExportAuditVi
           <p className="mt-1 text-xs text-slate-600">
             {m(
               lang,
-              `Script Bash intégralement en clair (zéro binaire, zéro base64 opaque) ciblant ${profile.name}. Déploie les 8 composants : dnsmasq (RR 64/65), nftables IPv4+IPv6 symétriques (filtre QUIC/DoH/DoT/Tor/VPN), hooks initramfs, policies Firefox/Chrome/Chromium/Brave/Edge (incl. Flatpak), watchdogs croisés, self-heal 5 min, auditd, blocker-audit, blocker-lockdown-user, blocker-uninstall et extras OpenSnitch/Squid/e2guardian.`,
-              `Plain-text auditable Bash script (zero binaries, zero opaque base64) targeting ${profile.name}. Deploys all 8 components: dnsmasq (RR 64/65), symmetric IPv4+IPv6 nftables (QUIC/DoH/DoT/Tor/VPN), initramfs hooks, Firefox/Chrome/Chromium/Brave/Edge policies (incl. Flatpak), cross-monitoring watchdogs, 5-min self-heal, auditd, blocker-audit, blocker-lockdown-user, blocker-uninstall, and OpenSnitch/Squid/e2guardian extras.`
+              `Script Bash intégralement en clair (zéro binaire, zéro base64 opaque) ciblant ${profile.name}. Déploie les 9 composants : dnsmasq (RR 64/65), nftables IPv4+IPv6 symétriques (filtre QUIC/DoH/DoT/Tor/VPN), hooks initramfs, policies Firefox/Chrome/Chromium/Brave/Edge (incl. Flatpak), watchdogs croisés, self-heal 5 min, auditd, blocker-audit, blocker-lockdown-user, blocker-uninstall et extras OpenSnitch/Squid/e2guardian.`,
+              `Plain-text auditable Bash script (zero binaries, zero opaque base64) targeting ${profile.name}. Deploys all nine components: dnsmasq (RR 64/65), symmetric IPv4+IPv6 nftables (QUIC/DoH/DoT/Tor/VPN), initramfs hooks, Firefox/Chrome/Chromium/Brave/Edge policies (incl. Flatpak), cross-monitoring watchdogs, 5-min self-heal, auditd, blocker-audit, blocker-lockdown-user, blocker-uninstall, and OpenSnitch/Squid/e2guardian extras.`
             )}
           </p>
           <div className="mt-2 font-mono text-xs text-slate-500">

@@ -1,382 +1,412 @@
-# blocker-adulte
+# blocker-adulte — SafeZone Hardened v3
 
-> **Current version note (v3):** this repository now ships an **interactive web console (React / TypeScript / Vite)** that generates a plain-text standalone Bash installer (`install-safezone-hardened.sh`) targeting Debian/Ubuntu, Fedora/RHEL, Silverblue/Atomic, Arch, openSUSE, and Alpine. The current test suite runs via `npm run check` ([tests/verify_all.mjs](tests/verify_all.mjs)). The remainder of this document reflects the historical CLI / `.deb` architecture.
+Interactive web console (React / TypeScript / Vite) that configures and
+generates a **plain-text, fully auditable standalone Bash installer**
+(`install-safezone-hardened.sh`) for personal Linux machines. No server, no
+opaque binary: the console runs in the browser, keeps its configuration in
+`localStorage`, and every exported script can be reviewed before running.
 
-Adult-content blocking for a personal Linux machine, **persistent and spread
-across eight independent components**.
+Target distributions: Debian/Ubuntu/Mint, Fedora/RHEL/Rocky/Alma,
+Silverblue/Atomic (`rpm-ostree`), Arch/Manjaro, openSUSE/SLES, and Alpine.
+**systemd** and **nftables** are required in all cases.
 
-> **Français :** ce document est l'édition anglaise. Le README de référence est
-> [`README.md`](README.md) — c'est lui que lit `tests/test_no_hidden_files.sh`
-> pour vérifier le manifeste, et lui qui fait foi en cas de divergence.
-
-The tool is not designed to be impossible to remove. It is designed so that
-removing it requires **knowing what you are doing, where, and in what order** —
-enough to rule out an impulsive disable, without ever turning the machine into a
-black box.
-
-**No single command removes everything.** Removal happens in
-[four phases](#uninstalling), eight commands in total, with a randomly drawn
-token at each step. This is neither a timer nor a trap: the equivalent manual
-procedure can be printed at any time with `blocker-uninstall --manual`.
-
-Two commands worth remembering:
-
-```bash
-blocker-status              # is it working, right now?
-blocker-status --probe      # prove it with real DNS queries (--sonde also works)
-```
+> **Testing status.** The automated suite covers the generators, the exported
+> scripts, and sandboxed Bash scenarios (`tests/verify_all.mjs`). Only the
+> Debian/Ubuntu profile has been verified on real hardware (Ubuntu 26.04); the
+> other families are covered by sandbox tests and CI syntax/config checks
+> (ShellCheck, `nft -c -f`, `dnsmasq --test`). See [Tests and CI](#tests-and-ci).
 
 ---
 
 ## Contents
 
+- [Quick start](#quick-start)
 - [Language](#language)
 - [Supported distributions](#supported-distributions)
-- [Philosophy and red lines](#philosophy-and-red-lines)
-- [The eight components](#the-eight-components)
-- [Installation](#installation)
-- [Where everything goes](#where-everything-goes)
+- [The nine components](#the-nine-components)
+- [Blocklists and SafeSearch](#blocklists-and-safesearch)
+- [Installation and transactional rollback](#installation-and-transactional-rollback)
+- [Installed locations](#installed-locations)
+- [Commands on the machine](#commands-on-the-machine)
 - [Uninstalling](#uninstalling)
-- [Checking that it works](#checking-that-it-works)
+- [Tests and CI](#tests-and-ci)
 - [Known limits](#known-limits)
 - [Troubleshooting](#troubleshooting)
+- [Licence](#licence)
+
+---
+
+## Quick start
+
+```bash
+git clone https://github.com/PatrickChoumi/safezone.git
+cd safezone
+npm install
+npm run dev        # console on http://localhost:3000
+```
+
+Other npm scripts: `npm run build` (production bundle in `dist/`),
+`npm run preview`, `npm run lint` (`tsc --noEmit`), `npm test`
+(`node tests/verify_all.mjs`), and `npm run check` (lint + tests + build).
+
+1. Open the **Linux Bundle & Audit** tab, choose the target distribution,
+   profile (`standard`, `strict`, `maximum`), browsers, and blocklists.
+2. Download `install-safezone-hardened.sh`, review it, then run it as root:
+
+```bash
+chmod +x install-safezone-hardened.sh
+sudo bash install-safezone-hardened.sh
+```
+
+The installer is **transactional**: it snapshots the existing state, installs
+and validates each layer, and triggers a full rollback on failure. Distribution
+packages installed in step 1 are not removed by the rollback (package-manager
+transactions cannot be safely reversed automatically); this is stated in the
+script header.
+
+The console also exports individual artifacts: `blocker-audit`,
+`blocker-uninstall`, `blocker-edit`, `blocker-list-update`,
+`blocker-safesearch`, `blocker-lockdown-user`, `blocker-os-upgrade` (Atomic),
+the nftables rulesets, the NetworkManager dispatcher, the OpenSnitch rules,
+`squid-ssl-bump.conf`, `e2guardian-bannedurllist`, and `vm-preflight-test.sh`.
 
 ---
 
 ## Language
 
-Every message the tool prints — command output, journal entries, the uninstall
-procedure — is available in **French and English**. The language is chosen in
-this order:
+The console UI and the **manual uninstall procedure** generated from the
+*Uninstall* tab are available in **French and English** (FR/EN switch at the
+top right).
 
-1. `BLOCKER_LANG` in `/etc/blocker-adulte/blocker.conf` (`fr`, `en`, or `auto`);
-2. the environment: `LC_ALL`, then `LC_MESSAGES`, then `LANG`;
-3. the system locale, read from `/etc/locale.conf` or `/etc/default/locale`;
-4. English.
-
-Step 3 matters more than it looks: systemd services start **without** `LANG`.
-Without reading the system locale, the journal would speak English while the
-terminal speaks French, on the same machine.
-
-To force one language:
-
-```bash
-sudo sed -i 's/^BLOCKER_LANG=.*/BLOCKER_LANG="en"/' /etc/blocker-adulte/blocker.conf
-sudo systemctl restart blocker-resolver.service blocker-guard.service
-```
-
-Or, for one command only: `BLOCKER_LANG=en sudo -E blocker-status`.
-
-### How the translation works
-
-Both texts live side by side in the code, through one function:
-
-```sh
-blocker_info "$(m "resolveur demarre" "resolver started")"
-```
-
-This is deliberate. Key-based catalogues, or gettext, would have added a build
-dependency and the classic failure mode where a mistyped key silently prints
-nothing. With both strings in place, a missing translation is visible when
-reading the line, and `tests/test_i18n.sh` catches an incomplete call
-mechanically. The trade-off — two languages only — is accepted: adding a third
-would mean a rewrite, and nobody asked for one.
+The generated Bash scripts (`install-safezone-hardened.sh`, `blocker-audit`,
+`blocker-uninstall`, `logger` journal entries) print their messages in English.
+`blocker.conf` has no `BLOCKER_LANG` setting: script language is not
+configurable at runtime.
 
 ---
 
 ## Supported distributions
 
-Two things are **required**, on any distribution:
-
-| Requirement | Why there is no way around it |
-|---|---|
-| **systemd** | The eight components rest on units, timers and the systemd watchdog. There is no portable equivalent under OpenRC or runit, and building one would be a different project. |
-| **nftables** | Component 2 *is* an nftables ruleset. iptables-legacy cannot express `meta skuid`, which is what exempts the resolver from its own redirection. |
-
-Everything else adapts. `lib/blocker-os.sh` is the only file that knows the
-differences; the rest of the project speaks in **roles** ("the package that
-provides `dig`") and **actions** ("rebuild the initramfs").
-
-| Family | Package manager | Initramfs | Package hook | Tested |
-|---|---|---|---|---|
-| Debian, Ubuntu, Mint | `apt` | initramfs-tools | dpkg triggers | **On real hardware** (Ubuntu 26.04) |
-| Fedora, RHEL, Rocky, Alma | `dnf` / `yum` | dracut | systemd path unit | Adaptation layer only |
-| Arch, Manjaro | `pacman` | mkinitcpio | pacman hook | Adaptation layer only |
-| openSUSE, SLES | `zypper` | dracut | systemd path unit | Adaptation layer only |
-| Alpine | `apk` | — | systemd path unit | Adaptation layer only |
-| Anything else | detected if present | detected if present | systemd path unit | — |
-
-**Read that last column honestly.** `tests/test_portabilite.sh` replays the
-detection with the identity of each distribution and checks the chosen package
-names, paths and commands. It does **not** prove that a real install succeeds on
-Fedora or Arch — that can only be verified on the machine itself. An
-unrecognised distribution is not refused: components that cannot be configured
-are reported inactive, and the rest works.
-
-### Package names, by role
-
-Rather than a table per distribution version, the tool keeps a list of
-candidates per role and picks the **first name the package manager actually
-knows**. That is what survives renames (`dnsutils` → `bind9-dnsutils` on Debian,
-`bind-tools` → `bind` on Arch) without maintenance.
-
-| Role | Debian | Fedora / RHEL | Arch | openSUSE | Alpine |
-|---|---|---|---|---|---|
-| resolver | `dnsmasq-base` | `dnsmasq` | `dnsmasq` | `dnsmasq` | `dnsmasq` |
-| firewall | `nftables` | `nftables` | `nftables` | `nftables` | `nftables` |
-| stub resolver | `systemd-resolved` | `systemd-resolved` | *(in systemd)* | `systemd-network` | — |
-| auditing | `auditd` | `audit` | `audit` | `audit` | `audit` |
-| `dig` | `bind9-dnsutils`, `dnsutils` | `bind-utils` | `bind`, `bind-tools` | `bind-utils` | `bind-tools` |
-| `chattr` | `e2fsprogs` | `e2fsprogs` | `e2fsprogs` | `e2fsprogs` | `e2fsprogs` |
-
-### The Arch special case
-
-`mkinitcpio` only runs hooks listed in `HOOKS=` in `/etc/mkinitcpio.conf`.
-Dropping the files in place is not enough — but a broken `HOOKS` line makes the
-machine unbootable. So `blocker-configure` **does not touch that file** unless
-you ask:
-
-```bash
-# /etc/blocker-adulte/blocker.conf
-BLOCKER_MKINITCPIO_HOOK="oui"
-```
-
-With that set, the file is backed up to `/etc/mkinitcpio.conf.avant-blocker-adulte`,
-edited, and `mkinitcpio -P` is run. **If the rebuild fails, the backup is
-restored and the image rebuilt from it.** Component 4 then reports itself
-inactive rather than leaving you with an image you cannot boot.
-
-Without it, `blocker-status` tells you exactly what one line to add.
-
----
-
-## Philosophy and red lines
-
-The technical inspiration is the *tamper protection* model of enterprise EDR
-agents: watchdogs monitoring each other, periodic self-healing, deliberately
-multi-step removal. The resistance comes from **distribution** and
-**redundancy**, never from actively fighting the user.
-
-### What the tool never does
-
-These rules are held throughout the code and verified by
-`tests/test_no_hidden_files.sh`:
-
-| Forbidden | How it is guaranteed |
-|---|---|
-| Hiding a process, a file or a package entry | No `/proc` manipulation, no `LD_PRELOAD`, no kernel module. `ps aux`, `lsof` and the package manager show everything under real names. |
-| Copying itself to undocumented locations | The manifest in `README.md` lists **every** location. Test 7 actively looks for copies elsewhere. |
-| Fighting a deliberate removal | A voluntary-removal flag puts the watchdogs to sleep at the very first uninstall step. |
-| Touching the bootloader or firmware | The initramfs hook only adds files to the initramfs image. No reference to GRUB, systemd-boot, `efibootmgr` or `/sys/firmware`: checked by `test_recovery_mode_hook.sh`. |
-| Repairing silently | Every automatic fix is logged with the `REPARATION:` / `REPAIR:` prefix in `journalctl`. |
-
-### The voluntary-removal flag
-
-```
-/run/blocker-adulte/uninstall-in-progress
-```
-
-Created **first of all** by `blocker-uninstall`. While it exists,
-`blocker-guard`, `blocker-resolver-run`, `blocker-selfheal` and the
-NetworkManager dispatcher stop repairing anything and say so in the journal.
-
-A second, independent trigger: a unit passed to `systemctl disable` is also
-treated as a voluntary removal. That is why the uninstall procedure always runs
-`disable` **before** `stop`.
-
-The tool therefore never tries to guess whether an `rm` is "legitimate": the
-user announces it, and the tool steps aside.
-
----
-
-## The eight components
-
-| # | Component | Role | Recovered by |
+| Family | Package manager | Initramfs | Testing status |
 |---|---|---|---|
-| 1 | **Local DNS resolver** | `dnsmasq` on `127.0.0.1:53`, StevenBlack *porn-only* + Hagezi *doh-vpn-proxy-bypass* lists, **enforced SafeSearch**, filtering upstream as backstop | 6, 7 |
-| 2 | **Forced network enforcement** | `systemd-resolved` → `127.0.0.1`, nftables DNAT of port 53, DoT/DoQ/DoH rejection, NetworkManager dispatcher | 4, 6, 7 |
-| 3 | **Browser policies** | One independent file per detected browser (Firefox, Chrome, Chromium, Brave) | 5, 6, 7 |
-| 4 | **Initramfs hook** | Base nftables rules loaded before the root filesystem is mounted, active in recovery mode | — (rebuilt at install time) |
-| 5 | **Package-manager reaction** | dpkg triggers, pacman hook, and a systemd `path` unit watching the policy directories | 7 |
-| 6 | **Two cross-monitored services** | `blocker-resolver.service` ↔ `blocker-guard.service`, each restarts the other | each other, and 7 |
-| 7 | **Self-heal timer** | Full pass every 5 min: `chattr +i`, policies, nftables rules, services | systemd |
-| 8 | **auditd logging** | Records every write to the protected files | — (prevents nothing, records) |
+| Debian / Ubuntu / Mint | `apt` | initramfs-tools | **Verified on real hardware (Ubuntu 26.04)** |
+| Fedora / RHEL / Rocky / Alma | `dnf` / `yum` | dracut | Scripts covered by sandbox tests (`verify_all.mjs`) |
+| Silverblue 45 / Atomic | `rpm-ostree` | dracut (drop-in only) | Scripts syntax-validated (`bash -n`) · not tested on live Silverblue kernel |
+| Arch / Manjaro | `pacman` | mkinitcpio | Scripts covered by sandbox tests (`verify_all.mjs`) |
+| openSUSE / SLES | `zypper` | dracut | Scripts covered by sandbox tests (`verify_all.mjs`) |
+| Alpine | `apk` | none | Scripts covered by sandbox tests (`verify_all.mjs`) |
 
-### Enforced SafeSearch — the most effective measure in the tool
+Two requirements are mandatory:
 
-A blocklist can do nothing about **Google Images, YouTube or Bing**: these are
-domains you cannot block without making the machine unusable, and they serve
-adult content on demand. That is the hole most of what a classic DNS filter
-misses goes through.
+- **systemd**: services, timers, and the `path` unit depend on it. On Alpine
+  without systemd (OpenRC), the installer exits cleanly **before any change**
+  with an explicit message.
+- **nftables**: component 2 is an nftables ruleset (port 53 DNAT, DoT/DoQ/DoH
+  rejection, QUIC/Tor/VPN blocking).
 
-All these engines publish a hostname "locked in strict mode". Resolving
-`www.google.com` to the address of `forcesafesearch.google.com` therefore
-enforces SafeSearch **at network level**: impossible to turn off from browser or
-account preferences, valid for *every* browser and application at once, and
-independent of being signed in.
+Distribution specifics:
 
-| Engine | Redirected to | Domains covered |
+- **Arch**: the mkinitcpio hook is added to `HOOKS` only when
+  `BLOCKER_MKINITCPIO_HOOK="oui"` is enabled in the console. The file is backed
+  up to `/etc/mkinitcpio.conf.avant-blocker-adulte`; if `mkinitcpio -P` fails,
+  the backup is restored and the installer triggers the rollback.
+- **Silverblue / Atomic**: binaries and shared data live under
+  `/usr/local/{lib,share,sbin}` (persistent via `/var/usrlocal`), missing
+  packages are layered with `rpm-ostree install`, Flatpak overrides are
+  applied, `restorecon` runs, and `blocker-os-upgrade` provides a safe
+  `rpm-ostree upgrade` wrapper. The dracut drop-in is only staged: the
+  pre-pivot hook executed in the initramfs requires a custom dracut module and
+  `rpm-ostree initramfs --enable` (so component 4 is reported degraded).
+- **Alpine**: no initramfs generator (component 4 degraded).
+- **openSUSE**: the DNS stub is provided by `systemd-network`.
+
+---
+
+## The nine components
+
+| # | Component | Role |
 |---|---|---|
-| Google | `forcesafesearch.google.com` | `www.google.com` + 38 country domains |
-| YouTube | `restrict.youtube.com` | `www.youtube.com`, `m.youtube.com`, the APIs |
-| Bing | `strict.bing.com` | `www.bing.com`, `bing.com`, `cn.bing.com` |
-| DuckDuckGo | `safe.duckduckgo.com` | `duckduckgo.com` and its search subdomains |
-| Yandex | `familysearch.yandex.ru` | `yandex.com`, `yandex.ru` |
+| 1 | **Local DNS resolver** | `dnsmasq` on `127.0.0.1:53` running as user `blocker-adulte`, local + remote blocklists, SafeSearch, RR 64/65 suppression |
+| 2 | **DNS & DoH firewall (v4+v6)** | nftables DNAT of port 53 and alternate ports, DoT 853 / DoQ 784, 8853 rejection, DoH/QUIC blocking, `systemd-resolved` drop-in, NetworkManager dispatcher |
+| 2b | **Tor and VPN blocking** | Tor authorities (incl. IPv6), WireGuard 51820, OpenVPN 1194, IPsec 500/4500, L2TP, PPTP, optional Tailscale port; private networks exempted |
+| 3 | **Browser policies** | One independent JSON file per browser (Firefox, Chrome, Chromium, Brave, Edge), Flatpak overrides, SafeSites, VPN/proxy permissions blocked, `TorDisabled`/`BraveVPNDisabled` on Brave |
+| 4 | **Initramfs hook** | Base nftables rules loaded before the root filesystem is mounted (initramfs-tools, dracut, or mkinitcpio depending on the distribution) |
+| 5 | **Reaction to reinstallation** | systemd `path` unit `blocker-policies.path` watching the policy directories (+ 5-minute self-heal, Flatpak overrides) |
+| 6 | **Cross-monitoring** | `blocker-guard.service` and `blocker-resolver.service` watch and restart each other |
+| 7 | **Self-heal timer** | Full pass every 5 min: baseline integrity, policies, nftables, services, `chattr +i` |
+| 8 | **auditd logging** | 33 watches (34 on RHEL/Atomic) on protected files, rules, and binaries; records without blocking |
 
-Addresses are **never hard-coded**: `blocker-safesearch` resolves them at every
-daily update. If resolution fails, the file already in place is kept — never a
-silent fallback to "no SafeSearch".
+Key points:
 
-### Component 4 across three initramfs generators
-
-nftables rules are **kernel state**. Loaded from the initramfs, they survive
-`switch_root` and stay active even when the machine boots into recovery /
-single-user mode, where `nftables.service` is not started.
-
-Three generators, one behaviour. All three embed the **same two files**,
-produced by the **same two scripts** — only the hook points differ:
-
-| Generator | Build hook | Boot hook | Rebuild |
-|---|---|---|---|
-| initramfs-tools | `/etc/initramfs-tools/hooks/blocker-adulte` | `scripts/init-bottom/blocker-adulte` | `update-initramfs -u` |
-| dracut | `/usr/lib/dracut/modules.d/99blocker-adulte/module-setup.sh` | `pre-pivot` hook | `dracut --force --regenerate-all` |
-| mkinitcpio | `/etc/initcpio/install/blocker-adulte` | `/etc/initcpio/hooks/blocker-adulte` (`run_latehook`) | `mkinitcpio -P` |
-
-The two boot hooks for dracut and mkinitcpio contain **no `exit`**: their init
-*sources* them, so an `exit` would stop the boot. `test_portabilite.sh` checks
-this explicitly — it is the worst defect possible here.
-
----
-
-## Installation
-
-```bash
-git clone https://github.com/PatrickChoumi/safezone.git
-cd safezone
-sudo ./install.sh
-```
-
-`install.sh` detects the distribution, installs the missing dependencies with
-the right package manager, lays down the files, enables the eight components and
-runs the first list update. Expect two to three minutes, mostly the initramfs
-rebuild.
-
-Useful flags: `--dry-run` (show what would happen, change nothing) and
-`--no-deps` (install no package).
-
-On Debian and Ubuntu a `.deb` can also be built with `make deb`; its `postinst`
-calls exactly the same `blocker-configure`, so both paths produce the same state.
-
-### Updating
-
-```bash
-sudo blocker-update --verifier    # is there anything new?
-sudo blocker-update               # review the diff, then apply
-```
-
-The update refuses to run on a dirty repository, shows the incoming commits,
-verifies the fetched code with `make check` before installing it, and asks for
-confirmation. Install `shellcheck` to give that check its teeth.
+- **Tamper-evident baseline.** `blocker.conf` and `50-perso.conf` are copied to
+  `/var/lib/blocker-adulte/baseline/` with their SHA-256 hashes.
+  `blocker-audit` and `blocker-selfheal` verify integrity before loading the
+  configuration (falling back to `cmp` if the hash is missing) and restore the
+  baseline after an unauthorized change.
+- **Self-heal.** It re-applies `chattr +i` on protected files and the baseline,
+  restores policies when needed, reloads nftables, and restarts inactive units
+  (except units explicitly `disabled`/`masked`). It respects the removal flag
+  `/run/blocker-adulte/uninstall-in-progress` and the Atomic upgrade flag
+  (`/run/blocker-adulte/os-upgrade-in-progress`).
+- **`/etc/hosts`.** Its contents are never modified; only `chattr +i` is
+  applied when `BLOCKER_LOCK_HOSTS` allows it (`auto` by default: skipped on
+  Atomic in `auto` mode and when Docker/podman/LXC/Vagrant/cloud-init is
+  detected).
+- **auditd.** Rules live in `/etc/audit/rules.d/blocker-adulte.rules`. If the
+  kernel audit subsystem starts disabled, `auditctl -l` lists the rules without
+  collecting events: add `audit=1` to the kernel command line (outside this
+  tool’s scope) and check with `auditctl -s`.
 
 ---
 
-## Where everything goes
+## Blocklists and SafeSearch
 
-The authoritative manifest is in [`README.md`](README.md), between the
-`MANIFEST-DEBUT` / `MANIFEST-FIN` markers. It is read automatically by
-`tests/test_no_hidden_files.sh`, which compares it to `find / -name
-'*blocker-adulte*'` and **fails** if a file exists without being declared there.
+Configurable remote sources in the console:
 
-Keeping a single manifest, in one language, is deliberate: two copies would
-drift, and the test would end up checking the stale one.
+- **StevenBlack porn-only** (hosts format);
+- **HaGeZi NSFW** (adblock format);
+- **OISD NSFW (domainswild2)**;
+- **HaGeZi DoH/VPN/Proxy Bypass** (dnsmasq format);
+- custom HTTPS URLs (format auto-detected).
 
-Summary of the top-level locations:
+`blocker-list-update` downloads and converts the sources into
+`20-combined.conf`, deduplicates, rejects a list with fewer than 500 rules or a
+drop of more than 50% compared with the previous list, validates with
+`dnsmasq --test`, installs atomically, and restarts the resolver. If the restart
+fails, the previous list and previous SafeSearch file are restored. The
+`blocker-list-update.timer` runs every 12 h and 2 min after boot.
+
+**SafeSearch.** `blocker-safesearch` resolves the official strict hosts
+(Google, YouTube, Bing incl. `www2`/`www3`, DuckDuckGo) and writes
+`05-safesearch.conf` with the resulting IPv4/IPv6 addresses. Yandex and Brave
+Search are excluded (no guaranteed universal DNS VIP) and can be blocked via
+`BLOCKER_BLOCK_NO_SAFESEARCH_ENGINES="oui"`. If resolution partially fails,
+resolved engines are kept; if no engine resolves, the existing file is kept (or
+the script fails if none exists). Disabling `BLOCKER_SAFESEARCH` removes
+`05-safesearch.conf` and reloads the resolver.
+
+The personal blocklist lives in
+`/var/lib/blocker-adulte/blocklists/50-perso.conf` and is never overwritten by
+list updates or self-heal.
+
+---
+
+## Installation and transactional rollback
+
+The `install-safezone-hardened.sh` installer:
+
+1. checks root, systemd (Alpine), and takes a `flock` lock;
+2. **snapshots** existing files, directories, systemd links, and
+   `dnsmasq.service`/`nftables.service` states; if the snapshot fails, it aborts
+   **before any mutation**;
+3. installs missing dependencies with the distribution package manager;
+4. creates the `blocker-adulte` system user (if absent) and directories;
+5. writes `blocker.conf`, the baseline and hashes, base and personal lists,
+   dnsmasq/resolved configuration, the NetworkManager dispatcher, the three
+   nftables rulesets, and includes them in the persistence file
+   (`/etc/nftables.conf`, or `/etc/sysconfig/nftables.conf` on RHEL/Atomic);
+6. installs initramfs hooks, policy templates, extras, auditd rules, and all
+   scripts;
+7. writes systemd units, validates dnsmasq, applies policies, enables units,
+   and restarts `systemd-resolved`;
+8. **commit point**: once the core layers succeed, the transaction is committed
+   and the initial blocklist sync runs (non-fatal when offline).
+
+If anything fails before the commit point, the exit trap runs the rollback:
+stops/disables units, lifts immutable attributes, deletes nftables tables,
+removes paths that did not exist before, restores pre-existing files
+byte-for-byte, restores immutable flags and `dnsmasq.service`/`nftables.service`
+states, removes the created user, rebuilds the initramfs if it was touched, then
+runs `augenrules --load`, `daemon-reload`, and restarts `systemd-resolved`. The
+script prints `[ROLLBACK] Complete` or `[ROLLBACK] INCOMPLETE` (in which case the
+snapshot is kept for manual inspection).
+
+---
+
+## Installed locations
+
+On classic distributions:
 
 ```text
-/usr/lib/blocker-adulte/          executables and shared libraries
-/usr/share/blocker-adulte/        templates, lists, tests
-/usr/share/doc/blocker-adulte/    both READMEs
-/usr/sbin/blocker-{status,block,update,uninstall}
-/usr/lib/systemd/system/blocker-*.{service,timer,path}
-/etc/blocker-adulte/              local configuration
-/var/lib/blocker-adulte/          blocklists and state
-/run/blocker-adulte/              runtime
+/usr/lib/blocker-adulte/            blocker-safesearch, blocker-list-update,
+                                    blocker-guard, blocker-selfheal,
+                                    blocker-apply-policies
+/usr/share/blocker-adulte/          policies/, extras/
+/usr/sbin/                          blocker-audit, blocker-edit,
+                                    blocker-uninstall, blocker-lockdown-user
+/etc/blocker-adulte/blocker.conf
+/etc/dnsmasq.d/blocker-adulte.conf
+/etc/systemd/resolved.conf.d/blocker-adulte.conf
+/etc/NetworkManager/dispatcher.d/90-blocker-adulte
+/etc/nftables/blocker-adulte{,-boot,-tunnels}.nft
+/etc/audit/rules.d/blocker-adulte.rules
+/etc/systemd/system/blocker-*.service
+/etc/systemd/system/blocker-*.timer
+/etc/systemd/system/blocker-policies.path
+/etc/firefox/policies/policies.json
+/etc/opt/chrome/policies/managed/blocker-adulte.json
+/etc/chromium/policies/managed/blocker-adulte.json
+/etc/opt/chromium/policies/managed/blocker-adulte.json
+/etc/brave/policies/managed/blocker-adulte.json
+/etc/opt/edge/policies/managed/blocker-adulte.json
+/var/lib/blocker-adulte/blocklists/{00-base,01-upstream,05-safesearch,20-combined,50-perso}.conf
+/var/lib/blocker-adulte/baseline/{blocker.conf,blocker.conf.sha256,50-perso.conf,50-perso.conf.sha256}
+/var/lib/blocker-adulte/unlock-request
+/var/lib/blocker-adulte/edit-unlock-request
+/run/blocker-adulte/
 ```
 
-Files belonging to other packages are modified in exactly two places, both
-reversible and both backed up: the nftables persistence file (`/etc/nftables.conf`,
-or `/etc/sysconfig/nftables.conf` on Fedora and RHEL) gains one `include` line,
-and `/etc/mkinitcpio.conf` gains one hook name on Arch — only if you asked for it.
+Initramfs hooks by distribution:
+
+```text
+Debian/Ubuntu   /etc/initramfs-tools/hooks/blocker-adulte
+                /etc/initramfs-tools/scripts/init-bottom/blocker-adulte
+Fedora/openSUSE /usr/lib/dracut/modules.d/99blocker-adulte/{module-setup.sh,blocker-adulte-prepivot.sh}
+Arch            /etc/initcpio/install/blocker-adulte
+                /etc/initcpio/hooks/blocker-adulte
+                /etc/mkinitcpio.conf.avant-blocker-adulte (when hook enabled)
+Atomic          /etc/dracut.conf.d/99-blocker-adulte.conf
+Alpine          (none)
+```
+
+On **Silverblue/Atomic**, replace `/usr/lib` with `/usr/local/lib`, `/usr/share`
+with `/usr/local/share`, `/usr/sbin` with `/usr/local/sbin`, and add
+`/usr/local/sbin/blocker-os-upgrade`.
+
+Extras in `extras/`: individual OpenSnitch rules
+`sz-deny-{tor-stack,vpn-binaries,proxies}.json` (plus
+`sz-deny-unmanaged-browsers.json` in the `maximum` profile),
+`squid-ssl-bump.conf`, `e2guardian-bannedurllist`, and `vm-preflight-test.sh`.
+OpenSnitch rules are deployed to `/etc/opensnitchd/rules/` when that directory
+exists.
+
+Third-party files modified: one `include` line in the nftables persistence
+file, and — on Arch only, with explicit opt-in — the `blocker-adulte` hook in
+`/etc/mkinitcpio.conf`. `/etc/hosts` is never rewritten.
+
+---
+
+## Commands on the machine
+
+```bash
+sudo /usr/sbin/blocker-audit                     # full active audit
+sudo /usr/sbin/blocker-edit add-domain <domain>  # instant block
+sudo /usr/sbin/blocker-edit remove-domain <domain>  # partner lock + delay
+sudo /usr/sbin/blocker-edit commit-config        # new locked baseline
+sudo /usr/lib/blocker-adulte/blocker-list-update # refresh blocklists
+sudo /usr/sbin/blocker-lockdown-user <admin> <daily>
+sudo /usr/local/sbin/blocker-os-upgrade         # Atomic only
+sudo /usr/sbin/blocker-uninstall <1|2|3|4> [TOKEN]
+```
+
+- **`blocker-audit`** checks baseline integrity, systemd units, DNS responses
+  (blocks, SafeSearch, RR 64/65, `systemd-resolved` stub, `@8.8.8.8` DNAT),
+  nftables tables, DoT/DoH/Tor ports, policies and Flatpak overrides, unmanaged
+  browsers, the NetworkManager dispatcher, privilege separation, auditd, and
+  `20-combined.conf` freshness. Exit code `0` only when no `FAIL` is reported.
+- **`blocker-edit`**: adding a domain is instant and atomically refreshes the
+  `50-perso.conf` baseline. Removing a domain and `commit-config` require the
+  partner passphrase (if configured) and the cooling-off delay, then refresh the
+  corresponding baseline.
+- **`blocker-lockdown-user`** verifies that an active administrator account
+  exists in `sudo`/`wheel` before removing those groups from the daily account.
+- **`blocker-os-upgrade`** (Atomic) sets a flag during the upgrade so self-heal
+  does not re-apply `chattr +i`, runs `rpm-ostree upgrade`, reloads/restarts the
+  units, and clears the flag.
 
 ---
 
 ## Uninstalling
 
+`blocker-uninstall` takes a phase number and a token:
+
 ```bash
-sudo blocker-uninstall --status     # where do we stand
-sudo blocker-uninstall --phase 1    # what phase 1 does, plus a token
-sudo blocker-uninstall --phase 1 --token XXXXXX
+sudo /usr/sbin/blocker-uninstall 1          # prints a token, executes nothing
+sudo /usr/sbin/blocker-uninstall 1 A7K2M9   # executes phase 1
 ```
 
-Four phases, two commands each. The token is drawn at random every time the
-phase is described, so the sequence cannot be scripted in advance: you have to
-read the screen. There is no timer and no hidden state — progress is derived
-from the **actual state of the system**, so rebooting, skipping a phase or
-redoing one cannot wedge the removal.
+Phases are strictly ordered (`1 → 2 → 3 → 4`) and the token is randomly drawn on
+each request then invalidated after use. If a cooling-off delay is configured,
+the first command writes `/var/lib/blocker-adulte/unlock-request` and blocks all
+phases until it expires. If a SHA-256 partner passphrase is configured, it is
+requested before each phase.
 
-`sudo blocker-uninstall --manual` prints the equivalent commands, **for this
-machine**: the package-removal command, the initramfs rebuild and the user
-deletion are substituted from what is actually installed. A manual procedure
-quoting `apt purge` on a Fedora box would be worthless.
+| Phase | Effect |
+|---|---|
+| 1 | Sets `/run/blocker-adulte/uninstall-in-progress`, disables and stops `blocker-guard`, `blocker-resolver`, the timers, and `blocker-policies.path`. DNS is broken until phase 4. |
+| 2 | `chattr -i` on protected files, `blocker.conf`, `50-perso.conf`, and baseline copies/hashes. |
+| 3 | Removes browser policies, Flatpak overrides, OpenSnitch rules, binaries, systemd units, and enablement links. |
+| 4 | Removes the nftables include and the 6 tables, auditd rules, initramfs hooks (restores `/etc/mkinitcpio.conf` from its backup if present), rebuilds the initramfs, removes `/var/lib/blocker-adulte`, the `blocker-adulte` user, then restarts `systemd-resolved`. |
+
+The **equivalent manual procedure** (without `blocker-uninstall`) is generated
+by the console’s *Uninstall* tab (“View manual procedure”): it covers all four
+phases with paths and commands matching the selected distribution. The
+`blocker-uninstall` script itself does not accept a `--manual` option.
 
 ---
 
-## Checking that it works
+## Tests and CI
 
 ```bash
-sudo blocker-status              # the eight components
-sudo blocker-status --probe      # real DNS queries against real domains
-sudo tests/run_all.sh            # the full suite
-sudo tests/run_all.sh --tout     # including the intrusive watchdog test
+npm test                 # node tests/verify_all.mjs
+npm run lint             # tsc --noEmit
+npm run build            # vite build
+npm run check            # lint + tests + build
+node tests/verify_all.mjs --export-dir /tmp/safezone-ci
 ```
 
-| Test | What it proves |
-|---|---|
-| `test_no_hidden_files.sh` | Complete manifest, nothing hidden |
-| `test_portabilite.sh` | The adaptation layer is right for every supported family |
-| `test_i18n.sh` | Both languages, no incomplete translation call |
-| `test_dns_leak.sh` | DNS cannot leave the machine except through the local resolver |
-| `test_doh_blocked.sh` | DoH, DoT, Tor and default VPNs are blocked |
-| `test_safesearch.sh` | SafeSearch enforced, legitimate services untouched |
-| `test_uninstall_phases.sh` | No single command removes everything, and it is not a trap |
-| `test_browser_reinstall.sh` | A reinstalled browser gets its policy back |
-| `test_recovery_mode_hook.sh` | The initramfs image really carries the base rules |
-| `test_watchdog_cross_restart.sh` | Each service restarts the other — and neither fights a voluntary removal |
+`tests/verify_all.mjs` generates the real scripts from the TypeScript modules
+and runs:
+
+- validation of all 6 OS profiles × 3 hardening profiles: `bash -n`, `sh -n`
+  (initramfs hooks), browser/OpenSnitch JSON, nftables rules, systemd units,
+  auditd rules, heredoc extraction;
+- sandboxed Bash functional tests with mocks: installer and rollback (nft,
+  dnsmasq, apply-policies, mkinitcpio, snapshot failures, restoration),
+  blocklist parsers, SafeSearch, guard, self-heal, `blocker-edit`,
+  `blocker-apply-policies`, `blocker-audit`, `blocker-uninstall`,
+  `blocker-lockdown-user`, `blocker-os-upgrade`, NetworkManager dispatcher,
+  `vm-preflight-test.sh`;
+- unit tests for evaluators and validators (domains, IPs, URLs, probes,
+  components, manual procedure).
+
+GitHub Actions CI (`.github/workflows/ci.yml`) runs on Node 22: `npm run lint`,
+`node tests/verify_all.mjs --export-dir /tmp/safezone-ci`, `npm run build`, then
+on an Ubuntu runner with real tools: `shellcheck -S warning` on the generated
+scripts, `nft -c -f` on all three nftables rulesets, `dnsmasq --test` on the
+generated configuration, and JSON + regex validation of the OpenSnitch rules.
 
 ---
 
 ## Known limits
 
-These will not go away; they are consequences of the design, and
-`blocker-status` prints them every time rather than letting you forget:
+Permanent limits, displayed by the console:
 
-- root access is enough to remove everything, in four documented phases;
-- a live USB or another operating system bypasses everything;
-- direct access by IP address escapes any DNS filtering;
+- root access, a Live USB, or another OS physically bypasses any local filter;
+- direct access by IP address escapes DNS filtering;
 - a private DoH endpoint on an unknown IP would get through;
-- a deliberate VPN on port 443 is indistinguishable from HTTPS;
-- Tor via obfs4 bridges entered by hand bypasses the block;
+- an encrypted VPN or proxy on TCP port 443 is indistinguishable from normal
+  HTTPS;
+- Tor via manually entered obfs4/Snowflake bridges bypasses public authorities;
 - another device (phone, 4G hotspot) is out of reach;
-- adult content **inside** general-purpose platforms (Reddit, X, Tumblr) is not
-  covered by the lists — that is what `blocker-block` is for:
+- adult content hosted on general-purpose platforms (Reddit, X, Tumblr,
+  Discord…) cannot be filtered by DNS: use the personal list
+  (`blocker-edit add-domain`).
 
-```bash
-sudo blocker-block reddit.com x.com    # block these and all their subdomains
-sudo blocker-block --liste             # show your personal list
-```
+Technical limits:
 
-The honest summary: **yes for everyday impulse, no against someone who spends
-five minutes deliberately working around it.** That was the goal.
+- `chattr +i` requires a compatible filesystem (ext4, xfs, btrfs); on others,
+  immutability is skipped without disabling the other components.
+- Snap/Flatpak browsers may ignore policies depending on their version (check
+  `about:policies` / `chrome://policy`).
+- Silverblue/Atomic: component 4 stays degraded until a custom pre-pivot dracut
+  module is packaged and enabled via `rpm-ostree initramfs --enable`.
+- Alpine: no initramfs hook (component 4 degraded), and OpenRC is not
+  supported.
+- Plaintext IPv6 DNS is dropped (forcing IPv4 to `127.0.0.1:53`) rather than
+  redirected.
+- auditd may require `audit=1` on the kernel command line to actually collect
+  events.
 
 ---
 
@@ -384,9 +414,16 @@ five minutes deliberately working around it.** That was the goal.
 
 | Symptom | Check |
 |---|---|
-| Nothing resolves at all | `journalctl -u blocker-resolver -n 30` — an invalid list is refused *before* startup, so this is usually the upstream |
-| A legitimate site is blocked | `sudo blocker-block --retirer <domain>` if you added it; otherwise `grep -rn '<domain>' /var/lib/blocker-adulte/blocklists/` |
-| SafeSearch not applied | `sudo systemctl restart blocker-resolver.service` — a SIGHUP does not reload `address=` entries |
-| A browser ignores its policy | `about:policies` in Firefox, `chrome://policy` in Chromium. Snap and Flatpak builds only read `/etc/…/policies` on recent versions |
-| Component 4 inactive on Arch | Add `blocker-adulte` to `HOOKS` in `/etc/mkinitcpio.conf`, or set `BLOCKER_MKINITCPIO_HOOK="oui"` |
-| Everything looks broken | `sudo /usr/lib/blocker-adulte/blocker-configure` re-runs the whole configuration, idempotently |
+| No DNS resolution at all | `systemctl status blocker-resolver`, `journalctl -u blocker-resolver -n 50`, `dnsmasq --test --conf-file=/etc/dnsmasq.d/blocker-adulte.conf`, `nft list table ip blocker_adulte_nat` |
+| A protected file cannot be removed | `sudo chattr -i <file>` or use `blocker-uninstall` (phase 2) |
+| A legitimate site is blocked | Remove it from the personal list with `sudo /usr/sbin/blocker-edit remove-domain <domain>` (subject to delay/lock) or add an exception in `/var/lib/blocker-adulte/blocklists/99-exceptions.conf` then restart `blocker-resolver.service` |
+| A browser ignores its policy | `about:policies` (Firefox) or `chrome://policy` (Chromium); re-run `blocker-apply-policies` |
+| Component 4 degraded on Arch | Enable `BLOCKER_MKINITCPIO_HOOK` in the console, re-export and reinstall, or add `blocker-adulte` to `HOOKS` and run `mkinitcpio -P` |
+| auditd installed but no events | Check `auditctl -s`; add `audit=1` to the kernel command line |
+| Check that everything is clean | `sudo /usr/sbin/blocker-audit`, then after uninstall: `find / -xdev -name '*blocker-adulte*'`, `systemctl list-units --all 'blocker-*'`, `nft list ruleset \| grep blocker` |
+
+---
+
+## Licence
+
+Public domain / CC0. Personal tool, provided without warranty.

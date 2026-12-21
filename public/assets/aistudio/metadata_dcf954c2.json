@@ -1,5 +1,0 @@
-{
-  "name": "SafeZone — blocker-adulte Console",
-  "description": "Interactive web console replicating the core DNS filtering, SafeSearch enforcement, browser policy, distro adaptation, and four-phase uninstall logic of blocker-adulte.",
-  "requestFramePermissions": []
-}
