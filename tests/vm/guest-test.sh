@@ -1,0 +1,312 @@
+#!/usr/bin/env bash
+# tests/vm/guest-test.sh — In-VM SafeZone verification harness
+#
+# Usage (executed as root inside the guest VM):
+#   sudo bash guest-test.sh <family> <installers_dir> [profile]
+#
+# Exit codes:
+#   0   All requested tests passed
+#   1   Test failure
+#   42  Reboot required (atomic rpm-ostree layering completed first pass)
+set -euo pipefail
+
+FAMILY="${1:-}"
+INSTALLERS_DIR="${2:-/tmp/sz-installers}"
+ONLY_PROFILE="${3:-}"
+LOG_DIR="/tmp/sz-vm-logs"
+mkdir -p "${LOG_DIR}"
+
+if [[ "$(id -u)" -ne 0 ]]; then
+    echo "ERROR: guest-test.sh must run as root." >&2
+    exit 1
+fi
+
+if [[ -z "${FAMILY}" ]]; then
+    echo "Usage: guest-test.sh <debian|rhel|atomic|arch|suse|alpine> <installers_dir> [profile]" >&2
+    exit 1
+fi
+
+if [[ -n "${ONLY_PROFILE}" ]]; then
+    PROFILES=("${ONLY_PROFILE}")
+else
+    PROFILES=("standard" "strict" "maximum")
+fi
+
+PASS=0
+FAIL=0
+pass() { PASS=$((PASS + 1)); printf '  [PASS] %s\n' "$1"; }
+fail() { FAIL=$((FAIL + 1)); printf '  [FAIL] %s\n' "$1" >&2; }
+
+if [[ "${FAMILY}" == "atomic" ]]; then
+    LIB_DIR="/usr/local/lib/blocker-adulte"
+    SHARE_DIR="/usr/local/share/blocker-adulte"
+    SBIN_DIR="/usr/local/sbin"
+    NFT_PERSIST="/etc/sysconfig/nftables.conf"
+elif [[ "${FAMILY}" == "rhel" ]]; then
+    LIB_DIR="/usr/lib/blocker-adulte"
+    SHARE_DIR="/usr/share/blocker-adulte"
+    SBIN_DIR="/usr/sbin"
+    NFT_PERSIST="/etc/sysconfig/nftables.conf"
+else
+    LIB_DIR="/usr/lib/blocker-adulte"
+    SHARE_DIR="/usr/share/blocker-adulte"
+    SBIN_DIR="/usr/sbin"
+    NFT_PERSIST="/etc/nftables.conf"
+fi
+
+# ---------------------------------------------------------------------------
+# Alpine (OpenRC without systemd): verify clean fail-fast & zero mutation
+# ---------------------------------------------------------------------------
+if [[ "${FAMILY}" == "alpine" ]]; then
+    echo "=== VM test: alpine (OpenRC fail-fast check) ==="
+    for prof in "${PROFILES[@]}"; do
+        inst="${INSTALLERS_DIR}/install-alpine-${prof}.sh"
+        [[ -f "${inst}" ]] || { fail "missing installer ${inst}"; continue; }
+        out_file="${LOG_DIR}/alpine-${prof}.log"
+        set +e
+        bash "${inst}" >"${out_file}" 2>&1
+        rc=$?
+        set -e
+        cat "${out_file}"
+        if [[ "${rc}" -ne 0 ]]; then
+            pass "alpine/${prof}: exited non-zero (${rc}) without systemd"
+        else
+            fail "alpine/${prof}: unexpectedly exited 0 without systemd"
+        fi
+        if grep -q "Alpine/OpenRC without systemd detected" "${out_file}"; then
+            pass "alpine/${prof}: printed explicit OpenRC/systemd abort message"
+        else
+            fail "alpine/${prof}: missing expected abort message"
+        fi
+        for untouched in /etc/blocker-adulte /var/lib/blocker-adulte /etc/nftables/blocker-adulte.nft /etc/dnsmasq.d/blocker-adulte.conf; do
+            if [[ ! -e "${untouched}" ]]; then
+                pass "alpine/${prof}: untouched ${untouched}"
+            else
+                fail "alpine/${prof}: unexpected leftover ${untouched}"
+            fi
+        done
+    done
+    echo "SUMMARY (${FAMILY}): ${PASS} passed, ${FAIL} failed"
+    [[ "${FAIL}" -eq 0 ]]
+    exit $?
+fi
+
+# ---------------------------------------------------------------------------
+# Helpers for systemd-based families
+# ---------------------------------------------------------------------------
+uninstall_all_phases() {
+    local tag="$1"
+    local uninst="${SBIN_DIR}/blocker-uninstall"
+    if [[ ! -x "${uninst}" ]]; then
+        fail "${tag}: missing executable ${uninst}"
+        return 1
+    fi
+    local phase tok_out tok
+    for phase in 1 2 3 4; do
+        tok_out="$(env BLOCKER_COOLING_OFF_HOURS=0 BLOCKER_PARTNER_SHA256="" bash "${uninst}" "${phase}" 2>&1)" || {
+            echo "${tok_out}" >&2
+            fail "${tag}: uninstall phase ${phase} token generation failed"
+            return 1
+        }
+        tok="$(printf '%s\n' "${tok_out}" | sed -n "s/.*Phase ${phase} token: \([A-Z2-9]\{6\}\).*/\1/p" | head -n 1)"
+        if [[ -z "${tok}" ]]; then
+            echo "${tok_out}" >&2
+            fail "${tag}: could not parse token for phase ${phase}"
+            return 1
+        fi
+        if ! env BLOCKER_COOLING_OFF_HOURS=0 BLOCKER_PARTNER_SHA256="" bash "${uninst}" "${phase}" "${tok}" >"${LOG_DIR}/${tag}-uninstall-p${phase}.log" 2>&1; then
+            cat "${LOG_DIR}/${tag}-uninstall-p${phase}.log" >&2
+            fail "${tag}: uninstall phase ${phase} execution failed"
+            return 1
+        fi
+    done
+    pass "${tag}: 4-phase uninstall completed"
+
+    for gone in /etc/blocker-adulte /var/lib/blocker-adulte /etc/nftables/blocker-adulte.nft /etc/dnsmasq.d/blocker-adulte.conf "${LIB_DIR}" "${SBIN_DIR}/blocker-audit" "${SBIN_DIR}/blocker-uninstall"; do
+        if [[ ! -e "${gone}" ]]; then
+            pass "${tag}: removed ${gone}"
+        else
+            fail "${tag}: leftover after uninstall: ${gone}"
+        fi
+    done
+    if ! getent passwd blocker-adulte >/dev/null 2>&1; then
+        pass "${tag}: blocker-adulte user removed"
+    else
+        fail "${tag}: blocker-adulte user still exists after uninstall"
+    fi
+    if [[ -f "${NFT_PERSIST}" ]] && grep -q "blocker-adulte" "${NFT_PERSIST}"; then
+        fail "${tag}: ${NFT_PERSIST} still references blocker-adulte"
+    else
+        pass "${tag}: ${NFT_PERSIST} cleaned"
+    fi
+}
+
+check_rollback_injected() {
+    local prof="$1"
+    local inst="$2"
+    local tag="${FAMILY}/${prof}-rollback"
+    local fake_bin="/tmp/sz-fail-bin"
+    local marker="/tmp/sz-inject-fail"
+    local orig_path="${PATH}"
+
+    rm -rf "${fake_bin}" "${marker}"
+    mkdir -p "${fake_bin}"
+    : > "${marker}"
+    # Resolve the real nft binary dynamically so this works even when nftables
+    # is installed during step [1/8] of the installer run.
+    cat > "${fake_bin}/nft" <<EOF
+#!/usr/bin/env bash
+if [[ -f "${marker}" && "\${1:-}" == "-f" ]]; then
+    rm -f "${marker}"
+    echo "INJECTED: simulated nft -f failure" >&2
+    exit 1
+fi
+PATH="${orig_path}:/usr/local/sbin:/usr/sbin:/sbin" exec nft "\$@"
+EOF
+    chmod 0755 "${fake_bin}/nft"
+
+    # Pre-seed a benign user nftables marker to verify byte-for-byte restore
+    mkdir -p "$(dirname "${NFT_PERSIST}")"
+    local sentinel="# sz-vm-user-sentinel-${prof}"
+    if [[ -f "${NFT_PERSIST}" ]]; then
+        grep -qxF "${sentinel}" "${NFT_PERSIST}" || printf '\n%s\n' "${sentinel}" >> "${NFT_PERSIST}"
+    else
+        printf '%s\n' "${sentinel}" > "${NFT_PERSIST}"
+    fi
+    local snap_file="/tmp/sz-nft-before-${prof}"
+    cp -a "${NFT_PERSIST}" "${snap_file}"
+
+    local rb_log="${LOG_DIR}/${FAMILY}-${prof}-rollback.log"
+    set +e
+    env PATH="${fake_bin}:${PATH}" bash "${inst}" >"${rb_log}" 2>&1
+    local rc=$?
+    set -e
+    rm -rf "${fake_bin}" "${marker}"
+
+    if [[ "${rc}" -ne 0 ]]; then
+        pass "${tag}: installer exited non-zero (${rc}) on injected nft -f failure"
+    else
+        fail "${tag}: installer unexpectedly succeeded despite injected nft -f failure"
+    fi
+    if grep -q "\[ROLLBACK\] Complete" "${rb_log}"; then
+        pass "${tag}: rollback completed cleanly"
+    else
+        cat "${rb_log}" >&2
+        fail "${tag}: missing '[ROLLBACK] Complete' in rollback log"
+    fi
+    if cmp -s "${snap_file}" "${NFT_PERSIST}"; then
+        pass "${tag}: ${NFT_PERSIST} restored byte-for-byte"
+    else
+        fail "${tag}: ${NFT_PERSIST} differs after rollback"
+    fi
+    rm -f "${snap_file}"
+    for gone in /etc/blocker-adulte /var/lib/blocker-adulte /etc/nftables/blocker-adulte.nft /etc/dnsmasq.d/blocker-adulte.conf "${LIB_DIR}"; do
+        if [[ ! -e "${gone}" ]]; then
+            pass "${tag}: no leftover ${gone}"
+        else
+            fail "${tag}: leftover after rollback: ${gone}"
+        fi
+    done
+}
+
+# ---------------------------------------------------------------------------
+# Main profile loop
+# ---------------------------------------------------------------------------
+echo "=== VM test: ${FAMILY} (profiles: ${PROFILES[*]}) ==="
+uname -a
+cat /etc/os-release || true
+
+for prof in "${PROFILES[@]}"; do
+    inst="${INSTALLERS_DIR}/install-${FAMILY}-${prof}.sh"
+    tag="${FAMILY}/${prof}"
+    [[ -f "${inst}" ]] || { fail "${tag}: missing installer ${inst}"; continue; }
+
+    echo ""
+    echo "--- Testing profile: ${tag} ---"
+
+    # For atomic systems, handle first-pass rpm-ostree layering cleanly
+    if [[ "${FAMILY}" == "atomic" ]]; then
+        MISSING=0
+        for cmd in dnsmasq nft dig curl chattr auditctl; do
+            command -v "${cmd}" >/dev/null 2>&1 || MISSING=1
+        done
+        if [[ "${MISSING}" -eq 1 ]]; then
+            layer_log="${LOG_DIR}/atomic-layering.log"
+            set +e
+            bash "${inst}" >"${layer_log}" 2>&1
+            lrc=$?
+            set -e
+            cat "${layer_log}"
+            if [[ "${lrc}" -ne 0 ]]; then
+                fail "atomic: first-pass rpm-ostree layering exited ${lrc}"
+                exit 1
+            fi
+            if grep -q "\[ROLLBACK\]" "${layer_log}"; then
+                fail "atomic: false rollback emitted during first-pass layering"
+                exit 1
+            fi
+            if grep -q "Reboot your Fedora Silverblue system" "${layer_log}"; then
+                echo "INFO: atomic layering complete; requesting host reboot (exit 42)."
+                exit 42
+            fi
+            fail "atomic: layering run did not request reboot as expected"
+            exit 1
+        fi
+    fi
+
+    # 1. Injected rollback test (runs on a clean system before real install)
+    check_rollback_injected "${prof}" "${inst}"
+
+    # 2. Full real installation
+    inst_log="${LOG_DIR}/${FAMILY}-${prof}-install.log"
+    if bash "${inst}" >"${inst_log}" 2>&1; then
+        pass "${tag}: fresh install exited 0"
+    else
+        cat "${inst_log}" >&2
+        fail "${tag}: fresh install failed"
+        continue
+    fi
+
+    # 3. Preflight --post (real nft -c, dnsmasq --test, systemd-analyze, SubState, blocker-audit)
+    preflight="${SHARE_DIR}/extras/vm-preflight-test.sh"
+    if [[ -x "${preflight}" ]]; then
+        if bash "${preflight}" --post >"${LOG_DIR}/${FAMILY}-${prof}-preflight.log" 2>&1; then
+            pass "${tag}: vm-preflight-test.sh --post passed"
+        else
+            cat "${LOG_DIR}/${FAMILY}-${prof}-preflight.log" >&2
+            fail "${tag}: vm-preflight-test.sh --post failed"
+        fi
+    else
+        fail "${tag}: missing ${preflight}"
+    fi
+
+    # 4. Active audit script directly
+    if bash "${SBIN_DIR}/blocker-audit" >"${LOG_DIR}/${FAMILY}-${prof}-audit.log" 2>&1; then
+        pass "${tag}: blocker-audit passed"
+    else
+        cat "${LOG_DIR}/${FAMILY}-${prof}-audit.log" >&2
+        fail "${tag}: blocker-audit reported failures"
+    fi
+
+    # 5. Idempotent re-install over existing hardened files (including chattr +i)
+    reinst_log="${LOG_DIR}/${FAMILY}-${prof}-reinstall.log"
+    if bash "${inst}" >"${reinst_log}" 2>&1; then
+        pass "${tag}: idempotent re-install exited 0"
+    else
+        cat "${reinst_log}" >&2
+        fail "${tag}: idempotent re-install failed"
+    fi
+    if bash "${SBIN_DIR}/blocker-audit" >"${LOG_DIR}/${FAMILY}-${prof}-audit-post-reinstall.log" 2>&1; then
+        pass "${tag}: blocker-audit passed after re-install"
+    else
+        cat "${LOG_DIR}/${FAMILY}-${prof}-audit-post-reinstall.log" >&2
+        fail "${tag}: blocker-audit failed after re-install"
+    fi
+
+    # 6. Hardened 4-phase uninstall
+    uninstall_all_phases "${tag}"
+done
+
+echo ""
+echo "SUMMARY (${FAMILY}): ${PASS} passed, ${FAIL} failed"
+[[ "${FAIL}" -eq 0 ]]

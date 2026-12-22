@@ -1,0 +1,134 @@
+name: SafeZone Real VM Tests (QEMU/KVM)
+
+on:
+  workflow_dispatch:
+    inputs:
+      family:
+        description: "OS family to test"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - debian
+          - rhel
+          - arch
+          - suse
+          - alpine
+          - atomic
+      profile:
+        description: "Hardening profile to test"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - standard
+          - strict
+          - maximum
+
+permissions:
+  contents: read
+
+jobs:
+  export:
+    name: Export 18 VM installers
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install npm dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Run unit suite and export VM installers
+        run: node tests/verify_all.mjs --export-vm-dir /tmp/sz-vm-installers
+
+      - name: Upload VM installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: sz-vm-installers
+          path: /tmp/sz-vm-installers
+          if-no-files-found: error
+          retention-days: 7
+
+  vm-test:
+    name: VM test (${{ matrix.family }})
+    needs: export
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    continue-on-error: ${{ matrix.experimental }}
+    if: ${{ inputs.family == '' || inputs.family == 'all' || inputs.family == matrix.family }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - family: debian
+            experimental: false
+          - family: rhel
+            experimental: false
+          - family: arch
+            experimental: false
+          - family: suse
+            experimental: false
+          - family: alpine
+            experimental: false
+          - family: atomic
+            experimental: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download VM installers
+        uses: actions/download-artifact@v4
+        with:
+          name: sz-vm-installers
+          path: /tmp/sz-vm-installers
+
+      - name: Install QEMU, cloud-image-utils, OVMF & SSH client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-x86 \
+            qemu-utils \
+            cloud-image-utils \
+            ovmf \
+            openssh-client \
+            curl \
+            python3
+
+      - name: Enable /dev/kvm access when available
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+            sudo chmod 666 /dev/kvm || true
+            ls -l /dev/kvm
+          else
+            echo "::warning::/dev/kvm not available on this runner; QEMU will fall back to slow TCG emulation."
+          fi
+
+      - name: Run VM test harness (${{ matrix.family }})
+        env:
+          ONLY_PROFILE: ${{ inputs.profile == 'all' && '' || inputs.profile }}
+          VM_SSH_TIMEOUT: "600"
+        run: |
+          chmod +x /tmp/sz-vm-installers/*.sh tests/vm/*.sh
+          bash tests/vm/run-vm-test.sh "${{ matrix.family }}" /tmp/sz-vm-installers /tmp/sz-vm-logs "${ONLY_PROFILE}"
+
+      - name: Upload VM serial & guest logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sz-vm-logs-${{ matrix.family }}
+          path: /tmp/sz-vm-logs
+          if-no-files-found: warn
+          retention-days: 14

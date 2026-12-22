@@ -18,6 +18,8 @@ const rootDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), '.
 const args = process.argv.slice(2);
 const exportIdx = args.indexOf('--export-dir');
 const exportDir = exportIdx >= 0 && args[exportIdx + 1] ? path.resolve(args[exportIdx + 1]) : null;
+const exportVmIdx = args.indexOf('--export-vm-dir');
+const exportVmDir = exportVmIdx >= 0 && args[exportVmIdx + 1] ? path.resolve(args[exportVmIdx + 1]) : null;
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'safezone-verify-'));
 let pass = 0;
@@ -268,6 +270,29 @@ function validateSystemdUnit(label, content, expectedBinPrefix, installedPaths) 
   );
   if (content.includes('Type=notify')) {
     assert(/WatchdogSec=\d+/.test(content), `${label}: Type=notify has WatchdogSec`);
+  }
+  if (content.includes('[Service]')) {
+    for (const directive of [
+      'NoNewPrivileges=yes',
+      'PrivateTmp=yes',
+      'ProtectHome=yes',
+      'ProtectKernelTunables=yes',
+      'ProtectKernelModules=yes',
+      'ProtectControlGroups=yes',
+      'RestrictSUIDSGID=yes',
+      'LockPersonality=yes',
+      'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK',
+    ]) {
+      assert(content.includes(directive), `${label}: hardened with ${directive}`);
+    }
+    if (content.includes('/blocker-selfheal\n') || content.includes('/blocker-apply-policies\n')) {
+      assert(
+        !content.includes('ProtectSystem=full') && !content.includes('ProtectSystem=strict'),
+        `${label}: keeps /etc writable for self-heal/browser policy writes`
+      );
+    } else {
+      assert(content.includes('ProtectSystem=full'), `${label}: ProtectSystem=full for read-only services`);
+    }
   }
   for (const line of content.split('\n')) {
     if (line.startsWith('ExecStart=') || line.startsWith('ExecStartPre=')) {
@@ -1525,6 +1550,52 @@ echo '0.0.0.0'
     }
   }
 
+  // 4q-bis. ATOMIC first-pass layering: missing tools => rpm-ostree install, exit 0, NO rollback, NO files
+  {
+    const sbox = path.join(tmp, 'atomic-layering');
+    const root = path.join(sbox, 'root');
+    const minBin = path.join(root, 'min-bin');
+    const sandboxTmp = path.join(sbox, 'tmp');
+    fs.mkdirSync(minBin, { recursive: true });
+    fs.mkdirSync(sandboxTmp, { recursive: true });
+    fs.mkdirSync(path.join(root, 'etc'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'var/lib'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'run'), { recursive: true });
+    const cmdLog = path.join(sbox, 'cmds.log');
+    // Restricted PATH: only the utilities the installer needs before step 1,
+    // deliberately WITHOUT dnsmasq/nft/dig/curl/chattr/auditctl.
+    const keep = ['bash', 'env', 'id', 'flock', 'mkdir', 'dirname', 'mktemp', 'cp', 'grep', 'rm', 'cat'];
+    for (const tool of keep) {
+      const src = spawnSync('bash', ['-lc', `command -v ${tool}`], { encoding: 'utf8' }).stdout.trim();
+      if (src) fs.symlinkSync(src, path.join(minBin, tool));
+    }
+    writeExec(path.join(minBin, 'rpm-ostree'), `#!/usr/bin/env bash\necho "rpm-ostree: $*" >> "${cmdLog}"\nexit 0\n`);
+
+    const cfg = {
+      ...rp.applyStrictnessProfile(rp.DEFAULT_CONFIG, 'strict'),
+      osFamily: 'atomic',
+      coolingOffHours: 0,
+      partnerPasswordHash: '',
+    };
+    const instScript = rewritePaths(bg.buildSelfContainedInstaller(cfg, PERSONAL), root);
+    const instPath = writeExec(path.join(sbox, 'install.sh'), instScript);
+    const env = { ...process.env, PATH: minBin, TMPDIR: sandboxTmp };
+    const r = spawnSync('bash', [instPath], { env, encoding: 'utf8' });
+    const log = fs.existsSync(cmdLog) ? fs.readFileSync(cmdLog, 'utf8') : '';
+
+    assert(r.status === 0, `atomic-layering: first pass exits 0 (${r.stderr.slice(0, 200).trim()})`);
+    assert(r.stdout.includes('Layering missing packages via rpm-ostree'), 'atomic-layering: reports package layering');
+    assert(r.stdout.includes('Reboot your Fedora Silverblue system, then re-run'), 'atomic-layering: instructs reboot + second pass');
+    assert(!r.stderr.includes('[ROLLBACK]'), 'atomic-layering: no false rollback on clean layering exit');
+    assert(log.includes('rpm-ostree: install --idempotent --allow-inactive'), 'atomic-layering: invokes rpm-ostree install');
+    for (const pkg of ['dnsmasq', 'nftables', 'bind-utils', 'curl', 'e2fsprogs', 'audit']) {
+      assert(log.includes(pkg), `atomic-layering: layers missing package ${pkg}`);
+    }
+    assert(!fs.existsSync(path.join(root, 'etc/blocker-adulte')), 'atomic-layering: no blocker.conf written on first pass');
+    assert(!fs.existsSync(path.join(root, 'etc/systemd/system/blocker-resolver.service')), 'atomic-layering: no systemd unit written on first pass');
+    assert(fs.readdirSync(sandboxTmp).length === 0, 'atomic-layering: temporary staging dir cleaned up');
+  }
+
   // 4r. ATOMIC ROLLBACK TESTS (either ALL installs, or NOTHING stays on disk!)
   for (const failMode of ['nft-check', 'dnsmasq-test', 'systemctl-enable']) {
     const sbox = path.join(tmp, `atomic-rb-${failMode}`);
@@ -2494,6 +2565,94 @@ if (exportDir) {
     fs.writeFileSync(path.join(exportDir, rf.filename), rf.content);
   }
   console.log(`  Exported ${18 + osnFiles.length} artifacts to ${exportDir}`);
+}
+
+// ---------------------------------------------------------------------------
+// 7. Optional export of all 6 OS x 3 profile installers for VM CI
+// ---------------------------------------------------------------------------
+if (exportVmDir) {
+  section(`7. Exporting VM installers to ${exportVmDir}`);
+  fs.mkdirSync(exportVmDir, { recursive: true });
+  let vmCount = 0;
+  for (const fam of FAMILIES) {
+    for (const prof of PROFILES) {
+      const cfg = {
+        ...rp.applyStrictnessProfile(rp.DEFAULT_CONFIG, prof),
+        osFamily: fam,
+        mkinitcpioHook: fam === 'arch' && prof === 'maximum',
+      };
+      writeExec(
+        path.join(exportVmDir, `install-${fam}-${prof}.sh`),
+        bg.buildSelfContainedInstaller(cfg, PERSONAL)
+      );
+      vmCount += 1;
+    }
+  }
+  console.log(`  Exported ${vmCount} VM installers to ${exportVmDir}`);
+}
+
+// ---------------------------------------------------------------------------
+// 8. Real VM harness & workflow structural checks
+// ---------------------------------------------------------------------------
+{
+  section('8. Real VM harness & workflow');
+  const vmDir = path.join(rootDir, 'tests/vm');
+  const guestPath = path.join(vmDir, 'guest-test.sh');
+  const runPath = path.join(vmDir, 'run-vm-test.sh');
+  const wfPath = path.join(rootDir, '.github/workflows/vm-tests.yml');
+  assert(fs.existsSync(guestPath), 'tests/vm/guest-test.sh exists');
+  assert(fs.existsSync(runPath), 'tests/vm/run-vm-test.sh exists');
+  assert(fs.existsSync(wfPath), '.github/workflows/vm-tests.yml exists');
+  if (fs.existsSync(guestPath) && fs.existsSync(runPath) && fs.existsSync(wfPath)) {
+    const guest = fs.readFileSync(guestPath, 'utf8');
+    const runner = fs.readFileSync(runPath, 'utf8');
+    const wf = fs.readFileSync(wfPath, 'utf8');
+    assert(spawnSync('bash', ['-n', guestPath]).status === 0, 'guest-test.sh passes bash -n');
+    assert(spawnSync('bash', ['-n', runPath]).status === 0, 'run-vm-test.sh passes bash -n');
+    for (const marker of [
+      'cloud-localds',
+      'qemu-img create',
+      'qemu-system-x86_64',
+      'hostfwd=tcp:',
+      'opt/com.coreos/config',
+      'sha256sum',
+      'sha512sum',
+      'wait_for_ssh_down',
+      'apk add --no-cache bash',
+      'data:text/plain;charset=utf-8;base64,',
+    ]) {
+      assert(runner.includes(marker), `VM harness includes ${marker}`);
+    }
+    for (const fam of ['debian', 'rhel', 'atomic', 'arch', 'suse', 'alpine']) {
+      assert(runner.includes(`    ${fam})`), `VM harness configures image for ${fam}`);
+      assert(wf.includes(`- family: ${fam}`), `VM workflow matrix includes ${fam}`);
+    }
+    for (const marker of [
+      'BLOCKER_COOLING_OFF_HOURS=0',
+      'vm-preflight-test.sh',
+      'blocker-audit',
+      'exit 42',
+      'INJECTED',
+      'Alpine/OpenRC without systemd detected',
+      '[ROLLBACK] Complete',
+      'Reboot your Fedora Silverblue system',
+      'Phase ${phase} token',
+    ]) {
+      assert(guest.includes(marker), `guest-test.sh includes ${marker}`);
+    }
+    for (const marker of [
+      'workflow_dispatch',
+      '--export-vm-dir',
+      'qemu-system-x86',
+      'cloud-image-utils',
+      'ovmf',
+      'timeout-minutes: 90',
+      'continue-on-error',
+      '/dev/kvm',
+    ]) {
+      assert(wf.includes(marker), `VM workflow includes ${marker}`);
+    }
+  }
 }
 
 cleanupAndExit();

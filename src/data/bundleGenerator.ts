@@ -1708,6 +1708,9 @@ for pair in "dnsmasq:dnsmasq" "nft:nftables" "dig:bind-utils" "curl:curl" "chatt
 done
 if [[ -n "\${MISSING_PKGS// /}" ]]; then
     echo "Layering missing packages via rpm-ostree:\${MISSING_PKGS}"
+    # No SafeZone files have been written yet: disable rollback so a clean
+    # layering exit (or rpm-ostree failure) never reports a false rollback.
+    TX_STARTED=0
     rpm-ostree install --idempotent --allow-inactive \${MISSING_PKGS}
     echo "IMPORTANT: Reboot your Fedora Silverblue system, then re-run this script to finish activating dnsmasq/nftables."
     exit 0
@@ -2241,6 +2244,16 @@ ExecStart=\${DNSMASQ_BIN} --keep-in-foreground --conf-file=/etc/dnsmasq.d/blocke
 ExecStartPost=/bin/sh -c 'systemctl is-enabled --quiet blocker-guard.service 2>/dev/null && systemctl start --no-block blocker-guard.service || true'
 Restart=always
 RestartSec=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 
 [Install]
 WantedBy=multi-user.target
@@ -2258,6 +2271,16 @@ WatchdogSec=${Math.max(60, config.guardInterval * 3)}
 ExecStart=${libDir}/blocker-guard
 Restart=always
 RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 
 [Install]
 WantedBy=multi-user.target
@@ -2270,6 +2293,15 @@ Description=SafeZone Self-Heal Pass
 [Service]
 Type=oneshot
 ExecStart=${libDir}/blocker-selfheal
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 __SZ_EOF__
 
 cat <<'__SZ_EOF__' > /etc/systemd/system/blocker-selfheal.timer
@@ -2293,6 +2325,16 @@ After=network-online.target
 [Service]
 Type=oneshot
 ExecStart=${libDir}/blocker-list-update
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 __SZ_EOF__
 
 cat <<'__SZ_EOF__' > /etc/systemd/system/blocker-list-update.timer
@@ -2316,6 +2358,15 @@ Description=SafeZone Browser Policy Reapply
 [Service]
 Type=oneshot
 ExecStart=${libDir}/blocker-apply-policies
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 __SZ_EOF__
 
 cat <<'__SZ_EOF__' > /etc/systemd/system/blocker-policies.path

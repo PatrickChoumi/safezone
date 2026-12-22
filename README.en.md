@@ -14,7 +14,9 @@ Silverblue/Atomic (`rpm-ostree`), Arch/Manjaro, openSUSE/SLES, and Alpine.
 > scripts, and sandboxed Bash scenarios (`tests/verify_all.mjs`). Only the
 > Debian/Ubuntu profile has been verified on real hardware (Ubuntu 26.04); the
 > other families are covered by sandbox tests and CI syntax/config checks
-> (ShellCheck, `nft -c -f`, `dnsmasq --test`). See [Tests and CI](#tests-and-ci).
+> (ShellCheck, `nft -c -f`, `dnsmasq --test`). A QEMU/KVM harness (`tests/vm/`)
+> and the `.github/workflows/vm-tests.yml` workflow are provided to replay the
+> real scenarios on official cloud images. See [Tests and CI](#tests-and-ci).
 
 ---
 
@@ -89,12 +91,12 @@ configurable at runtime.
 
 | Family | Package manager | Initramfs | Testing status |
 |---|---|---|---|
-| Debian / Ubuntu / Mint | `apt` | initramfs-tools | **Verified on real hardware (Ubuntu 26.04)** |
-| Fedora / RHEL / Rocky / Alma | `dnf` / `yum` | dracut | Scripts covered by sandbox tests (`verify_all.mjs`) |
-| Silverblue 45 / Atomic | `rpm-ostree` | dracut (drop-in only) | Scripts syntax-validated (`bash -n`) · not tested on live Silverblue kernel |
-| Arch / Manjaro | `pacman` | mkinitcpio | Scripts covered by sandbox tests (`verify_all.mjs`) |
-| openSUSE / SLES | `zypper` | dracut | Scripts covered by sandbox tests (`verify_all.mjs`) |
-| Alpine | `apk` | none | Scripts covered by sandbox tests (`verify_all.mjs`) |
+| Debian / Ubuntu / Mint | `apt` | initramfs-tools | **Verified on real hardware (Ubuntu 26.04)** + QEMU/KVM VM harness |
+| Fedora / RHEL / Rocky / Alma | `dnf` / `yum` | dracut | Sandbox tests (`verify_all.mjs`) + QEMU/KVM VM harness |
+| Silverblue 45 / Atomic | `rpm-ostree` | dracut (drop-in only) | Sandbox tests (incl. `rpm-ostree` layering) + VM harness (experimental) |
+| Arch / Manjaro | `pacman` | mkinitcpio | Sandbox tests (`verify_all.mjs`) + QEMU/KVM VM harness |
+| openSUSE / SLES | `zypper` | dracut | Sandbox tests (`verify_all.mjs`) + QEMU/KVM VM harness |
+| Alpine | `apk` | none | Sandbox tests + VM harness (clean OpenRC abort verified) |
 
 Two requirements are mandatory:
 
@@ -220,6 +222,27 @@ states, removes the created user, rebuilds the initramfs if it was touched, then
 runs `augenrules --load`, `daemon-reload`, and restarts `systemd-resolved`. The
 script prints `[ROLLBACK] Complete` or `[ROLLBACK] INCOMPLETE` (in which case the
 snapshot is kept for manual inspection).
+
+### systemd unit hardening
+
+The five generated units (`blocker-resolver.service`, `blocker-guard.service`,
+`blocker-list-update.service`, `blocker-selfheal.service`,
+`blocker-policies.service`) apply `NoNewPrivileges=yes`, `PrivateTmp=yes`,
+`ProtectHome=yes`, `ProtectKernelTunables=yes`, `ProtectKernelModules=yes`,
+`ProtectControlGroups=yes`, `RestrictSUIDSGID=yes`, `LockPersonality=yes`, and
+`RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`.
+`ProtectSystem=full` is added to the read-only services (`blocker-resolver`,
+`blocker-guard`, `blocker-list-update`) but intentionally omitted from
+`blocker-selfheal` and `blocker-policies.service`, which must write to `/etc`.
+
+### First pass on Silverblue/Atomic
+
+On an `rpm-ostree` system where `dnsmasq`, `nft`, `dig`, `curl`, `chattr`, or
+`auditctl` is missing, the first run only layers the packages with
+`rpm-ostree install --idempotent --allow-inactive`, then exits cleanly and asks
+for a reboot. Since no SafeZone file has been written yet, `TX_STARTED` is reset
+to `0` right before the call so the exit trap does not emit a bogus `[ROLLBACK]`.
+After rebooting, re-run the same installer to finish installation.
 
 ---
 
@@ -353,28 +376,71 @@ npm run lint             # tsc --noEmit
 npm run build            # vite build
 npm run check            # lint + tests + build
 node tests/verify_all.mjs --export-dir /tmp/safezone-ci
+node tests/verify_all.mjs --export-vm-dir /tmp/safezone-vm-installers
 ```
 
 `tests/verify_all.mjs` generates the real scripts from the TypeScript modules
 and runs:
 
 - validation of all 6 OS profiles × 3 hardening profiles: `bash -n`, `sh -n`
-  (initramfs hooks), browser/OpenSnitch JSON, nftables rules, systemd units,
-  auditd rules, heredoc extraction;
+  (initramfs hooks), browser/OpenSnitch JSON, nftables rules, systemd units
+  (including hardening and the `/etc` write exception), auditd rules, heredoc
+  extraction;
 - sandboxed Bash functional tests with mocks: installer and rollback (nft,
-  dnsmasq, apply-policies, mkinitcpio, snapshot failures, restoration),
-  blocklist parsers, SafeSearch, guard, self-heal, `blocker-edit`,
-  `blocker-apply-policies`, `blocker-audit`, `blocker-uninstall`,
-  `blocker-lockdown-user`, `blocker-os-upgrade`, NetworkManager dispatcher,
-  `vm-preflight-test.sh`;
+  dnsmasq, apply-policies, mkinitcpio, snapshot failures, restoration), Atomic
+  `rpm-ostree` first pass (`atomic-layering`), blocklist parsers, SafeSearch,
+  guard, self-heal, `blocker-edit`, `blocker-apply-policies`, `blocker-audit`,
+  `blocker-uninstall`, `blocker-lockdown-user`, `blocker-os-upgrade`,
+  NetworkManager dispatcher, `vm-preflight-test.sh`;
 - unit tests for evaluators and validators (domains, IPs, URLs, probes,
-  components, manual procedure).
+  components, manual procedure);
+- structural checks for the VM harness and workflow (`tests/vm/`,
+  `.github/workflows/vm-tests.yml`).
+
+`--export-vm-dir` exports the 18 `install-<family>-<profile>.sh` installers
+(6 families × 3 profiles) used by the VM harness.
 
 GitHub Actions CI (`.github/workflows/ci.yml`) runs on Node 22: `npm run lint`,
 `node tests/verify_all.mjs --export-dir /tmp/safezone-ci`, `npm run build`, then
 on an Ubuntu runner with real tools: `shellcheck -S warning` on the generated
 scripts, `nft -c -f` on all three nftables rulesets, `dnsmasq --test` on the
 generated configuration, and JSON + regex validation of the OpenSnitch rules.
+
+### Real VM tests (QEMU/KVM)
+
+The `.github/workflows/vm-tests.yml` workflow (manual `workflow_dispatch` with
+`family` and `profile` filters) exports the 18 installers and then runs one job
+per family. Each VM boots an official cloud image (QEMU/KVM when `/dev/kvm` is
+available, otherwise the documented TCG fallback):
+
+| Family | Image | Provisioning |
+|---|---|---|
+| `debian` | Debian 13 genericcloud amd64 | cloud-init NoCloud |
+| `rhel` | Fedora Cloud Base 43 | cloud-init NoCloud |
+| `arch` | Arch Linux cloudimg | cloud-init NoCloud |
+| `suse` | openSUSE Tumbleweed Minimal VM Cloud | cloud-init NoCloud |
+| `alpine` | Alpine 3.25 cloudinit | cloud-init NoCloud |
+| `atomic` | Fedora Silverblue 45 QCOW2 | Ignition via `-fw_cfg opt/com.coreos/config` |
+
+`tests/vm/run-vm-test.sh` downloads the image, verifies its SHA-256 or SHA-512
+checksum, creates a `qcow2` overlay and an ephemeral SSH key, forwards SSH via a
+local port, and collects serial/QEMU/guest logs as artifacts.
+`tests/vm/guest-test.sh` runs, for each profile:
+
+- `alpine`: verifies that the installer aborts cleanly without systemd
+  (`Alpine/OpenRC without systemd detected`) and makes no changes;
+- `atomic`: first-pass `rpm-ostree install` without a bogus rollback, VM reboot,
+  second pass after reboot;
+- systemd families: injected rollback (an `nft` wrapper failing once on
+  `nft -f`), byte-for-byte restoration check of the persistence file and
+  no-leftover checks, real installation, `vm-preflight-test.sh --post`,
+  `blocker-audit`, idempotent re-install, second audit, then 4-phase uninstall
+  with tokens and `BLOCKER_COOLING_OFF_HOURS=0`, and finally a zero-residue
+  check.
+
+The `atomic` family is marked experimental (`continue-on-error`). These VM tests
+require a runner with QEMU/KVM and network access; without `/dev/kvm`, the TCG
+fallback is much slower.
 
 ---
 
@@ -407,6 +473,9 @@ Technical limits:
   redirected.
 - auditd may require `audit=1` on the kernel command line to actually collect
   events.
+- VM tests rely on official cloud images; they do not cover every hardware
+  variant or corporate firewall, and the `atomic` family is marked experimental
+  (TCG fallback may be used when KVM is unavailable).
 
 ---
 
