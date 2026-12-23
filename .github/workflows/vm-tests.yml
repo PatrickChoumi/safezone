@@ -60,29 +60,43 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  plan:
+    name: Plan VM matrix
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - id: plan
+        env:
+          INPUT_FAMILY: ${{ inputs.family }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          fam = (os.environ.get('INPUT_FAMILY') or 'all').strip().lower()
+          families = [
+              {"family": "debian", "experimental": False},
+              {"family": "rhel", "experimental": False},
+              {"family": "arch", "experimental": False},
+              {"family": "suse", "experimental": False},
+              {"family": "alpine", "experimental": False},
+              {"family": "atomic", "experimental": True},
+          ]
+          if fam not in ("", "all"):
+              families = [f for f in families if f["family"] == fam]
+          if not families:
+              raise SystemExit(f"Unknown family input: {fam}")
+          print("matrix=" + json.dumps({"include": families}))
+          PY
+
   vm-test:
     name: VM test (${{ matrix.family }})
-    needs: export
+    needs: [export, plan]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     continue-on-error: ${{ matrix.experimental }}
-    if: ${{ inputs.family == '' || inputs.family == 'all' || inputs.family == matrix.family }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - family: debian
-            experimental: false
-          - family: rhel
-            experimental: false
-          - family: arch
-            experimental: false
-          - family: suse
-            experimental: false
-          - family: alpine
-            experimental: false
-          - family: atomic
-            experimental: true
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
 

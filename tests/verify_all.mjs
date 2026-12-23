@@ -58,21 +58,41 @@ function cleanupAndExit() {
 // ---------------------------------------------------------------------------
 // 0. Compile real TS modules with Vite's bundled esbuild
 // ---------------------------------------------------------------------------
-const esbuildBin = require.resolve('esbuild/bin/esbuild');
+let esbuildApi = null;
+try {
+  esbuildApi = require('esbuild');
+} catch {
+  esbuildApi = null;
+}
+let esbuildBin = null;
+try {
+  esbuildBin = require.resolve('esbuild/bin/esbuild');
+} catch {
+  esbuildBin = null;
+}
 function compileTs(entry, outName) {
   const outFile = path.join(tmp, outName);
-  execFileSync(
-    process.execPath,
-    [
+  const entryPoint = path.join(rootDir, entry);
+  if (esbuildApi && typeof esbuildApi.buildSync === 'function') {
+    esbuildApi.buildSync({
+      entryPoints: [entryPoint],
+      bundle: true,
+      platform: 'node',
+      format: 'cjs',
+      outfile: outFile,
+      logLevel: 'silent',
+    });
+  } else if (esbuildBin) {
+    // Spawn the esbuild CLI directly: on Linux it is a native executable, not
+    // a JavaScript file to hand to `node`.
+    execFileSync(
       esbuildBin,
-      path.join(rootDir, entry),
-      '--bundle',
-      '--platform=node',
-      '--format=cjs',
-      `--outfile=${outFile}`,
-    ],
-    { stdio: 'pipe' }
-  );
+      [entryPoint, '--bundle', '--platform=node', '--format=cjs', `--outfile=${outFile}`],
+      { stdio: 'pipe' }
+    );
+  } else {
+    throw new Error('esbuild is required but was not found in node_modules (run npm install)');
+  }
   return require(outFile);
 }
 
@@ -2625,7 +2645,7 @@ if (exportVmDir) {
     }
     for (const fam of ['debian', 'rhel', 'atomic', 'arch', 'suse', 'alpine']) {
       assert(runner.includes(`    ${fam})`), `VM harness configures image for ${fam}`);
-      assert(wf.includes(`- family: ${fam}`), `VM workflow matrix includes ${fam}`);
+      assert(wf.includes(`{"family": "${fam}"`), `VM workflow matrix includes ${fam}`);
     }
     for (const marker of [
       'BLOCKER_COOLING_OFF_HOURS=0',
