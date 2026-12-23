@@ -39,6 +39,17 @@ export function buildSafeSearchScript(isAtomic = false): string {
 # BLOCKER_BLOCK_NO_SAFESEARCH_ENGINES="oui" if desired.
 set -euo pipefail
 
+label_blocklist() {
+    local p="$1"
+    [[ -d /sys/fs/selinux ]] || return 0
+    command -v chcon >/dev/null 2>&1 || return 0
+    if grep -qsF '/var/lib/blocker-adulte/blocklists' /etc/selinux/*/contexts/files/file_contexts.local; then
+        command -v restorecon >/dev/null 2>&1 && restorecon -F "\${p}" >/dev/null 2>&1 || true
+    else
+        chcon -t dnsmasq_etc_t "\${p}" >/dev/null 2>&1 || true
+    fi
+}
+
 CONF="/etc/blocker-adulte/blocker.conf"
 DEST="/var/lib/blocker-adulte/blocklists"
 OUT="\${DEST}/05-safesearch.conf"
@@ -135,7 +146,7 @@ if ! install -m 0644 "\${CAND}" "\${OUT}"; then
     echo "[safesearch] ERROR: failed to install \${OUT}." >&2
     exit 1
 fi
-command -v restorecon >/dev/null 2>&1 && restorecon -F "\${OUT}" >/dev/null 2>&1 || true
+label_blocklist "\${OUT}"
 if [[ "\${NO_RESTART}" -eq 0 ]] && systemctl is-active --quiet blocker-resolver.service 2>/dev/null; then
     if ! systemctl restart blocker-resolver.service 2>/dev/null; then
         echo "[safesearch] ERROR: blocker-resolver.service restart failed after updating \${OUT}." >&2
@@ -163,6 +174,17 @@ cleanup() {
     [[ -n "\${TMP_TARGET:-}" ]] && rm -f "\${TMP_TARGET}" 2>/dev/null || true
 }
 trap cleanup EXIT
+
+label_blocklist() {
+    local p="$1"
+    [[ -d /sys/fs/selinux ]] || return 0
+    command -v chcon >/dev/null 2>&1 || return 0
+    if grep -qsF '/var/lib/blocker-adulte/blocklists' /etc/selinux/*/contexts/files/file_contexts.local; then
+        command -v restorecon >/dev/null 2>&1 && restorecon -F "\${p}" >/dev/null 2>&1 || true
+    else
+        chcon -t dnsmasq_etc_t "\${p}" >/dev/null 2>&1 || true
+    fi
+}
 
 # shellcheck source=/dev/null
 [[ -r "\${CONF}" ]] && source "\${CONF}"
@@ -308,7 +330,7 @@ if command -v dnsmasq >/dev/null 2>&1; then
 fi
 
 install -m 0644 "\${OUT}" "\${TARGET}"
-command -v restorecon >/dev/null 2>&1 && restorecon -F "\${TARGET}" >/dev/null 2>&1 || true
+label_blocklist "\${TARGET}"
 ${libDir}/blocker-safesearch --no-restart || echo "[list-update] WARN: SafeSearch refresh failed; keeping previous." >&2
 
 if systemctl is-active --quiet blocker-resolver.service 2>/dev/null; then
@@ -317,9 +339,11 @@ if systemctl is-active --quiet blocker-resolver.service 2>/dev/null; then
         logger -t blocker-adulte "ERROR: resolver restart failed after list-update; rolling back" 2>/dev/null || true
         if [[ -f "\${BACKUP}" ]]; then
             install -m 0644 "\${BACKUP}" "\${TARGET}"
+            label_blocklist "\${TARGET}"
         fi
         if [[ "\${SS_EXISTED}" -eq 1 && -f "\${SS_BACKUP}" ]]; then
             install -m 0644 "\${SS_BACKUP}" "\${SS_TARGET}"
+            label_blocklist "\${SS_TARGET}"
         elif [[ "\${SS_EXISTED}" -eq 0 ]]; then
             rm -f "\${SS_TARGET}"
         fi
@@ -352,7 +376,8 @@ export function buildGuardScript(isAtomic = false): string {
   const { libDir } = getPaths(isAtomic);
   return `#!/usr/bin/env bash
 # ${libDir}/blocker-guard — watchdog cross-monitoring blocker-resolver.service & nftables
-# Respects voluntary-removal flag (/run/blocker-adulte/uninstall-in-progress) and systemctl disable.
+# Only the authorized uninstall opt-out flag (/run/blocker-adulte/uninstall-in-progress)
+# is treated as voluntary removal; manual systemctl disable/mask is repaired.
 set -uo pipefail
 
 CONF="/etc/blocker-adulte/blocker.conf"
@@ -397,12 +422,14 @@ while true; do
         continue
     fi
 
-    # Treat disabled unit as voluntary removal
-    case "$(systemctl is-enabled blocker-resolver.service 2>/dev/null || true)" in
-        disabled|masked)
-            notify_watchdog
-            sleep "\${INTERVAL}"
-            continue
+    # A manually disabled/masked resolver is NOT an authorized removal; re-enable it.
+    res_state="$(systemctl is-enabled blocker-resolver.service 2>/dev/null || true)"
+    case "\${res_state}" in
+        enabled|enabled-runtime|static|indirect) ;;
+        *)
+            logger -t blocker-adulte "REPAIR: blocker-resolver.service is \${res_state:-absent}, re-enabling"
+            systemctl unmask blocker-resolver.service 2>/dev/null || true
+            systemctl enable blocker-resolver.service 2>/dev/null || true
             ;;
     esac
 
@@ -447,6 +474,17 @@ export function buildSelfHealScript(isAtomic = false): string {
   return `#!/usr/bin/env bash
 # ${libDir}/blocker-selfheal — periodic integrity verification (every 5 min)
 set -uo pipefail
+
+label_blocklist() {
+    local p="$1"
+    [[ -d /sys/fs/selinux ]] || return 0
+    command -v chcon >/dev/null 2>&1 || return 0
+    if grep -qsF '/var/lib/blocker-adulte/blocklists' /etc/selinux/*/contexts/files/file_contexts.local; then
+        command -v restorecon >/dev/null 2>&1 && restorecon -F "\${p}" >/dev/null 2>&1 || true
+    else
+        chcon -t dnsmasq_etc_t "\${p}" >/dev/null 2>&1 || true
+    fi
+}
 
 CONF="/etc/blocker-adulte/blocker.conf"
 STATEDIR="/var/lib/blocker-adulte"
@@ -509,7 +547,7 @@ if [[ ! -e "\${AUTH_FLAG}" && ! -e "\${UPGRADE_FLAG}" ]]; then
             else
                 logger -t blocker-adulte "ERROR: failed to restore \${DEST}/50-perso.conf from baseline" 2>/dev/null || true
             fi
-            command -v restorecon >/dev/null 2>&1 && restorecon -F "\${DEST}/50-perso.conf" >/dev/null 2>&1 || true
+            label_blocklist "\${DEST}/50-perso.conf"
             systemctl restart blocker-resolver.service 2>/dev/null || true
         elif [[ ! -f "\${BASEDIR}/50-perso.conf.sha256" ]]; then
             refresh_baseline_hash "\${DEST}/50-perso.conf" "\${BASEDIR}/50-perso.conf.sha256" || true
@@ -549,10 +587,17 @@ if [[ "\${BLOCKER_BLOCK_TUNNELS:-oui}" = "oui" ]] && ! nft_table_has_rules inet 
     fi
 fi
 
-# 3. Ensure services are running unless voluntarily disabled
+# 3. Ensure services are enabled and running; only the uninstall opt-out (handled above)
+# is an authorized removal. Manual disable/mask is repaired.
 for u in blocker-resolver.service blocker-guard.service blocker-list-update.timer blocker-policies.path; do
-    case "$(systemctl is-enabled "\${u}" 2>/dev/null || true)" in
-        disabled|masked) continue ;;
+    u_state="$(systemctl is-enabled "\${u}" 2>/dev/null || true)"
+    case "\${u_state}" in
+        enabled|enabled-runtime|static|indirect) ;;
+        *)
+            logger -t blocker-adulte "REPAIR: re-enabling \${u} (state: \${u_state:-absent})"
+            systemctl unmask "\${u}" 2>/dev/null || true
+            systemctl enable "\${u}" 2>/dev/null || true
+            ;;
     esac
     if ! systemctl is-active --quiet "\${u}" 2>/dev/null; then
         logger -t blocker-adulte "REPAIR: restarting \${u}"
@@ -612,8 +657,21 @@ set -euo pipefail
 CONF="/etc/blocker-adulte/blocker.conf"
 STATEDIR="/var/lib/blocker-adulte"
 BASEDIR="\${STATEDIR}/baseline"
+label_blocklist() {
+    local p="$1"
+    [[ -d /sys/fs/selinux ]] || return 0
+    command -v chcon >/dev/null 2>&1 || return 0
+    if grep -qsF '/var/lib/blocker-adulte/blocklists' /etc/selinux/*/contexts/files/file_contexts.local; then
+        command -v restorecon >/dev/null 2>&1 && restorecon -F "\${p}" >/dev/null 2>&1 || true
+    else
+        chcon -t dnsmasq_etc_t "\${p}" >/dev/null 2>&1 || true
+    fi
+}
+
 PERSO="\${STATEDIR}/blocklists/50-perso.conf"
 UNLOCK_FILE="\${STATEDIR}/edit-unlock-request"
+PENDING_DIR="\${STATEDIR}/pending"
+PENDING_CONF="\${PENDING_DIR}/blocker.conf"
 AUTH_FLAG="/run/blocker-adulte/config-edit-authorized"
 LOCK_CONF="\${CONF}"
 [[ -r "\${BASEDIR}/blocker.conf" ]] && LOCK_CONF="\${BASEDIR}/blocker.conf"
@@ -626,8 +684,39 @@ unset BLOCKER_COOLING_OFF_HOURS BLOCKER_PARTNER_SHA256
 COOLING_HOURS="\${BLOCKER_COOLING_OFF_HOURS-72}"
 [[ "\${COOLING_HOURS}" =~ ^[0-9]+$ ]] || COOLING_HOURS=72
 PARTNER_HASH="\${BLOCKER_PARTNER_SHA256-}"
+trap 'rm -f "\${AUTH_FLAG}" 2>/dev/null || true' EXIT
+
+unlock_field() {
+    local key="$1" file="$2"
+    awk -F= -v k="\${key}" '$1 == k { print substr($0, index($0, "=") + 1); exit }' "\${file}" 2>/dev/null
+}
+
+clock_boot_id() {
+    cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo unknown
+}
+
+clock_mono() {
+    awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0
+}
+
+write_unlock_request() {
+    local op="$1" target="$2" extra="$3" now="$4"
+    local tmp="\${UNLOCK_FILE}.tmp.$$"
+    install -d -m 0700 "\${STATEDIR}"
+    {
+        printf 'started=%s\\n' "\${now}"
+        printf 'boot_id=%s\\n' "$(clock_boot_id)"
+        printf 'mono=%s\\n' "$(clock_mono)"
+        printf 'op=%s\\n' "\${op}"
+        printf 'target=%s\\n' "\${target}"
+        printf 'extra=%s\\n' "\${extra}"
+    } > "\${tmp}"
+    chmod 0600 "\${tmp}" 2>/dev/null || true
+    mv -f "\${tmp}" "\${UNLOCK_FILE}"
+}
 
 require_locks() {
+    local op="\${1:-}" target="\${2:-}" extra="\${3:-}"
     if [[ -n "\${PARTNER_HASH}" ]]; then
         read -rsp "Partner passphrase required: " pw; echo
         actual="$(printf '%s' "\${pw}" | sha256sum | awk '{print $1}')"
@@ -637,26 +726,56 @@ require_locks() {
         fi
     fi
     if [[ "\${COOLING_HOURS}" -gt 0 ]]; then
-        local now target_sec
+        local now target_sec started rec_op rec_target rec_extra rec_boot rec_mono elapsed remaining
+        local cur_boot cur_mono mono_elapsed drift
         now="$(date +%s)"
         target_sec=$(( COOLING_HOURS * 3600 ))
         if [[ ! -f "\${UNLOCK_FILE}" ]]; then
-            install -d -m 0755 "\${STATEDIR}"
-            echo "\${now}" > "\${UNLOCK_FILE}"
+            write_unlock_request "\${op}" "\${target}" "\${extra}" "\${now}"
             echo "Edit cooling-off started (\${COOLING_HOURS}h). Re-run after delay elapses."
             exit 1
         fi
-        local started elapsed remaining
-        started="$(cat "\${UNLOCK_FILE}")"
-        if [[ ! "\${started}" =~ ^[0-9]+$ ]]; then
-            echo "\${now}" > "\${UNLOCK_FILE}"
-            echo "Invalid cooling-off timestamp reset (\${COOLING_HOURS}h)." >&2
+        started="$(unlock_field started "\${UNLOCK_FILE}")"
+        rec_op="$(unlock_field op "\${UNLOCK_FILE}")"
+        rec_target="$(unlock_field target "\${UNLOCK_FILE}")"
+        rec_extra="$(unlock_field extra "\${UNLOCK_FILE}")"
+        rec_boot="$(unlock_field boot_id "\${UNLOCK_FILE}")"
+        rec_mono="$(unlock_field mono "\${UNLOCK_FILE}")"
+        if [[ ! "\${started}" =~ ^[0-9]+$ ]] || [[ ! "\${rec_mono}" =~ ^[0-9]+$ ]] || [[ -z "\${rec_boot}" ]] || [[ "\${rec_op}" != "\${op}" || "\${rec_target}" != "\${target}" || "\${rec_extra}" != "\${extra}" ]]; then
+            write_unlock_request "\${op}" "\${target}" "\${extra}" "\${now}"
+            echo "Invalid or mismatched cooling-off request reset (\${COOLING_HOURS}h)." >&2
             exit 1
         fi
         elapsed=$(( now - started ))
+        if [[ "\${elapsed}" -lt 0 ]]; then
+            write_unlock_request "\${op}" "\${target}" "\${extra}" "\${now}"
+            echo "Clock moved backwards; cooling-off request reset (\${COOLING_HOURS}h)." >&2
+            exit 1
+        fi
+        cur_boot="$(clock_boot_id)"
+        cur_mono="$(clock_mono)"
+        if [[ "\${rec_boot}" == "\${cur_boot}" ]]; then
+            mono_elapsed=$(( cur_mono - rec_mono ))
+            if [[ "\${mono_elapsed}" -lt 0 ]]; then
+                write_unlock_request "\${op}" "\${target}" "\${extra}" "\${now}"
+                echo "Clock moved backwards; cooling-off request reset (\${COOLING_HOURS}h)." >&2
+                exit 1
+            fi
+            drift=$(( elapsed - mono_elapsed ))
+            if [[ "\${drift}" -gt 5 || "\${drift}" -lt -5 ]]; then
+                write_unlock_request "\${op}" "\${target}" "\${extra}" "\${now}"
+                echo "Clock jump detected; cooling-off request reset (\${COOLING_HOURS}h)." >&2
+                exit 1
+            fi
+        fi
         if [[ "\${elapsed}" -lt "\${target_sec}" ]]; then
             remaining=$(( (target_sec - elapsed + 59) / 60 ))
             echo "Edit cooling-off active: \${remaining} minute(s) remaining."
+            exit 1
+        fi
+        if [[ "\${elapsed}" -gt $(( target_sec + 86400 )) ]]; then
+            write_unlock_request "\${op}" "\${target}" "\${extra}" "\${now}"
+            echo "Cooling-off request expired (24h window); timer restarted (\${COOLING_HOURS}h)." >&2
             exit 1
         fi
     fi
@@ -739,6 +858,7 @@ case "\${cmd}" in
         if ! grep -qxF "address=/\${d}/#" "\${PERSO}"; then
             printf 'address=/%s/#\\n' "\${d}" >> "\${PERSO}"
         fi
+        label_blocklist "\${PERSO}"
         refresh_perso_baseline
         if [[ "\${BLOCKER_ATOMIC_OS:-non}" != "oui" ]] && command -v chattr >/dev/null 2>&1 && [[ -e "\${PERSO}" ]]; then
             chattr +i "\${PERSO}" 2>/dev/null || true
@@ -754,12 +874,13 @@ case "\${cmd}" in
             echo "ERROR: invalid domain '\${arg}'." >&2
             exit 1
         fi
-        require_locks
+        require_locks "remove-domain" "\${d}" ""
         escaped="\${d//./\\\\.}"
         if command -v chattr >/dev/null 2>&1 && [[ -e "\${PERSO}" ]]; then
             chattr -i "\${PERSO}" 2>/dev/null || true
         fi
         [[ -f "\${PERSO}" ]] && sed -i "\\|^address=/\${escaped}/#\$|d" "\${PERSO}"
+        [[ -e "\${PERSO}" ]] && label_blocklist "\${PERSO}"
         rm -f "\${UNLOCK_FILE}"
         refresh_perso_baseline
         if [[ "\${BLOCKER_ATOMIC_OS:-non}" != "oui" ]] && command -v chattr >/dev/null 2>&1 && [[ -e "\${PERSO}" ]]; then
@@ -771,23 +892,72 @@ case "\${cmd}" in
         echo "OK: removed \${d} after delay/lock verification."
         ;;
     commit-config)
-        require_locks
-        if [[ ! -f "\${CONF}" ]] || ! bash -n "\${CONF}"; then
-            echo "ERROR: \${CONF} is missing or has invalid shell syntax. Baseline unchanged." >&2
+        candidate="\${2:-}"
+        if [[ -n "\${candidate}" ]]; then
+            if [[ ! -f "\${candidate}" || ! -s "\${candidate}" ]]; then
+                echo "ERROR: candidate config '\${candidate}' is missing or empty." >&2
+                exit 1
+            fi
+            if ! bash -n "\${candidate}" 2>/dev/null; then
+                echo "ERROR: candidate config '\${candidate}' has invalid shell syntax. Nothing staged." >&2
+                exit 1
+            fi
+            install -d -m 0700 "\${PENDING_DIR}"
+            tmp_pending="\${PENDING_CONF}.tmp.$$"
+            install -m 0600 "\${candidate}" "\${tmp_pending}"
+            mv -f "\${tmp_pending}" "\${PENDING_CONF}"
+            echo "Staged candidate configuration at \${PENDING_CONF}."
+        fi
+        if [[ ! -f "\${PENDING_CONF}" ]]; then
+            echo "ERROR: no pending configuration. Run: sudo blocker-edit commit-config <candidate-file>" >&2
             exit 1
         fi
-        rm -f "\${UNLOCK_FILE}" "\${AUTH_FLAG}"
-        refresh_all_baseline
+        if ! bash -n "\${PENDING_CONF}" 2>/dev/null; then
+            echo "ERROR: pending configuration has invalid shell syntax. Baseline unchanged." >&2
+            exit 1
+        fi
+        pending_hash="$(sha256sum "\${PENDING_CONF}" | awk '{print $1}')"
+        require_locks "commit-config" "blocker.conf" "\${pending_hash}"
+        install -d -m 0755 "\${STATEDIR}" "$(dirname "\${AUTH_FLAG}")"
+        touch "\${AUTH_FLAG}"
+        backup_conf="$(mktemp)"
+        if [[ -f "\${CONF}" ]]; then
+            cp -a "\${CONF}" "\${backup_conf}"
+        else
+            rm -f "\${backup_conf}" 2>/dev/null || true
+        fi
+        if command -v chattr >/dev/null 2>&1 && [[ -e "\${CONF}" ]]; then
+            chattr -i "\${CONF}" 2>/dev/null || true
+        fi
+        if ! install -m 0644 "\${PENDING_CONF}" "\${CONF}"; then
+            echo "ERROR: failed to install new blocker.conf; baseline unchanged." >&2
+            rm -f "\${backup_conf}" "\${AUTH_FLAG}"
+            exit 1
+        fi
+        if ! refresh_all_baseline; then
+            if [[ -s "\${backup_conf}" ]]; then
+                install -m 0644 "\${backup_conf}" "\${CONF}" 2>/dev/null || true
+                refresh_all_baseline >/dev/null 2>&1 || true
+            fi
+            rm -f "\${backup_conf}" "\${AUTH_FLAG}"
+            echo "ERROR: failed to refresh baseline; previous configuration restored." >&2
+            exit 1
+        fi
+        rm -f "\${backup_conf}" "\${UNLOCK_FILE}" "\${PENDING_CONF}" "\${AUTH_FLAG}"
+        rmdir "\${PENDING_DIR}" 2>/dev/null || true
+        if [[ "\${BLOCKER_ATOMIC_OS:-non}" != "oui" ]] && command -v chattr >/dev/null 2>&1 && [[ -e "\${CONF}" ]]; then
+            chattr +i "\${CONF}" 2>/dev/null || true
+        fi
         if ! systemctl restart blocker-resolver.service blocker-guard.service 2>/dev/null; then
             echo "WARN: service restart failed after commit-config; restart manually." >&2
         fi
-        echo "OK: validated blocker.conf saved as new baseline and services restarted."
+        echo "OK: pending blocker.conf validated and applied as new baseline; services restarted."
         ;;
     *)
         echo "Usage:"
         echo "  sudo blocker-edit add-domain <domain>       # instant (tightening)"
         echo "  sudo blocker-edit remove-domain <domain>    # requires partner lock + cooling-off"
-        echo "  sudo blocker-edit commit-config             # save new blocker.conf baseline (locked)"
+        echo "  sudo blocker-edit commit-config [file]      # stage candidate config; apply after delay"
         exit 1
         ;;
 esac
@@ -1254,6 +1424,33 @@ OPTOUT="\${RUNDIR}/uninstall-in-progress"
 PHASE2_FLAG="\${RUNDIR}/phase2-done"
 TOKDIR="\${RUNDIR}/tokens"
 
+unlock_field() {
+    local key="$1" file="$2"
+    awk -F= -v k="\${key}" '$1 == k { print substr($0, index($0, "=") + 1); exit }' "\${file}" 2>/dev/null
+}
+
+clock_boot_id() {
+    cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo unknown
+}
+
+clock_mono() {
+    awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0
+}
+
+write_unlock_request() {
+    local now="$1"
+    local tmp="\${UNLOCK_FILE}.tmp.$$"
+    install -d -m 0755 /var/lib/blocker-adulte
+    {
+        printf 'started=%s\\n' "\${now}"
+        printf 'boot_id=%s\\n' "$(clock_boot_id)"
+        printf 'mono=%s\\n' "$(clock_mono)"
+        printf 'op=uninstall\\n'
+    } > "\${tmp}"
+    chmod 0600 "\${tmp}" 2>/dev/null || true
+    mv -f "\${tmp}" "\${UNLOCK_FILE}"
+}
+
 check_locks() {
     if [[ -n "\${PARTNER_HASH}" ]]; then
         read -rsp "Partner passphrase required: " pw; echo
@@ -1265,29 +1462,57 @@ check_locks() {
     fi
 
     if [[ "\${COOLING_HOURS}" -gt 0 ]]; then
-        local now target_sec
+        local now target_sec started rec_op rec_boot rec_mono elapsed remaining
+        local cur_boot cur_mono mono_elapsed drift
         now="$(date +%s)"
         target_sec=$(( COOLING_HOURS * 3600 ))
         if [[ ! -f "\${UNLOCK_FILE}" ]]; then
-            install -d -m 0755 /var/lib/blocker-adulte
-            echo "\${now}" > "\${UNLOCK_FILE}"
+            write_unlock_request "\${now}"
             echo "Cooling-off timer started (\${COOLING_HOURS}h)."
             local when
             when="$(date -d "@$((now + target_sec))" '+%Y-%m-%d %H:%M' 2>/dev/null || echo "epoch $((now + target_sec))")"
             echo "Re-run after \${when}."
             exit 1
         fi
-        local started elapsed remaining
-        started="$(cat "\${UNLOCK_FILE}")"
-        if [[ ! "\${started}" =~ ^[0-9]+$ ]]; then
-            echo "\${now}" > "\${UNLOCK_FILE}"
-            echo "Invalid cooling-off timestamp reset (\${COOLING_HOURS}h)." >&2
+        started="$(unlock_field started "\${UNLOCK_FILE}")"
+        rec_op="$(unlock_field op "\${UNLOCK_FILE}")"
+        rec_boot="$(unlock_field boot_id "\${UNLOCK_FILE}")"
+        rec_mono="$(unlock_field mono "\${UNLOCK_FILE}")"
+        if [[ ! "\${started}" =~ ^[0-9]+$ ]] || [[ ! "\${rec_mono}" =~ ^[0-9]+$ ]] || [[ -z "\${rec_boot}" ]] || [[ "\${rec_op}" != "uninstall" ]]; then
+            write_unlock_request "\${now}"
+            echo "Invalid cooling-off request reset (\${COOLING_HOURS}h)." >&2
             exit 1
         fi
         elapsed=$(( now - started ))
+        if [[ "\${elapsed}" -lt 0 ]]; then
+            write_unlock_request "\${now}"
+            echo "Clock moved backwards; cooling-off request reset (\${COOLING_HOURS}h)." >&2
+            exit 1
+        fi
+        cur_boot="$(clock_boot_id)"
+        cur_mono="$(clock_mono)"
+        if [[ "\${rec_boot}" == "\${cur_boot}" ]]; then
+            mono_elapsed=$(( cur_mono - rec_mono ))
+            if [[ "\${mono_elapsed}" -lt 0 ]]; then
+                write_unlock_request "\${now}"
+                echo "Clock moved backwards; cooling-off request reset (\${COOLING_HOURS}h)." >&2
+                exit 1
+            fi
+            drift=$(( elapsed - mono_elapsed ))
+            if [[ "\${drift}" -gt 5 || "\${drift}" -lt -5 ]]; then
+                write_unlock_request "\${now}"
+                echo "Clock jump detected; cooling-off request reset (\${COOLING_HOURS}h)." >&2
+                exit 1
+            fi
+        fi
         if [[ "\${elapsed}" -lt "\${target_sec}" ]]; then
             remaining=$(( (target_sec - elapsed + 59) / 60 ))
             echo "Cooling-off timer active: \${remaining} minute(s) remaining."
+            exit 1
+        fi
+        if [[ "\${elapsed}" -gt $(( target_sec + 86400 )) ]]; then
+            write_unlock_request "\${now}"
+            echo "Cooling-off request expired (24h window); timer restarted (\${COOLING_HOURS}h)." >&2
             exit 1
         fi
     fi
@@ -1400,6 +1625,14 @@ case "\${phase}" in
         rm -f /etc/opensnitchd/rules/sz-deny-tor-stack.json /etc/opensnitchd/rules/sz-deny-vpn-binaries.json /etc/opensnitchd/rules/sz-deny-proxies.json /etc/opensnitchd/rules/sz-deny-unmanaged-browsers.json
         rm -f /etc/systemd/system/blocker-*.service /etc/systemd/system/blocker-*.timer /etc/systemd/system/blocker-*.path
         rm -f /etc/systemd/system/*.target.wants/blocker-*
+        for aa_profile in /etc/apparmor.d/usr.sbin.dnsmasq /etc/apparmor.d/usr.bin.dnsmasq; do
+            [[ -f "\${aa_profile}" ]] || continue
+            aa_local="/etc/apparmor.d/local/\${aa_profile##*/}"
+            if [[ -f "\${aa_local}" ]] && grep -q '# >>> SafeZone blocker-adulte >>>' "\${aa_local}"; then
+                sed -i '/# >>> SafeZone blocker-adulte >>>/,/# <<< SafeZone blocker-adulte <<</d' "\${aa_local}"
+                command -v apparmor_parser >/dev/null 2>&1 && apparmor_parser -r "\${aa_profile}" >/dev/null 2>&1 || true
+            fi
+        done
         systemctl daemon-reload || true
         echo "Phase 3 done (files, policies, units removed)."
         ;;
@@ -1421,6 +1654,7 @@ case "\${phase}" in
         ${isAtomic ? '# On atomic OS, leave initramfs rebuild manual (rpm-ostree initramfs --disable if enabled)' : `${profile.initramfsRebuild} 2>/dev/null || true`}
         command -v augenrules >/dev/null 2>&1 && augenrules --load || true
         rm -rf /var/lib/blocker-adulte "\${RUNDIR}" ${sbinDir}/blocker-audit ${sbinDir}/blocker-edit ${sbinDir}/blocker-os-upgrade ${sbinDir}/blocker-lockdown-user
+        command -v semanage >/dev/null 2>&1 && semanage fcontext -d '/var/lib/blocker-adulte/blocklists(/.*)?' >/dev/null 2>&1 || true
         ${profile.userdelCommand} 2>/dev/null || true
         systemctl restart systemd-resolved 2>/dev/null || true
         rm -f ${sbinDir}/blocker-uninstall
@@ -2322,8 +2556,37 @@ chmod 0755 ${libDir}/blocker-{safesearch,list-update,guard,selfheal,apply-polici
 
 # Restore SELinux labels on Fedora / Silverblue 45 (Enforcing by default)
 if command -v restorecon >/dev/null 2>&1; then
-    restorecon -Rv /etc/blocker-adulte /var/lib/blocker-adulte /etc/dnsmasq.d/blocker-adulte.conf /etc/nftables/blocker-adulte*.nft ${libDir} ${sbinDir}/blocker-* >/dev/null 2>&1 || true
+    restorecon -Rv /etc/blocker-adulte /var/lib/blocker-adulte/baseline /etc/dnsmasq.d/blocker-adulte.conf /etc/nftables/blocker-adulte*.nft ${libDir} ${sbinDir}/blocker-* >/dev/null 2>&1 || true
 fi
+
+# MAC confinement: allow confined dnsmasq to read SafeZone blocklists and use its pidfile
+if command -v getenforce >/dev/null 2>&1 && [[ -d /sys/fs/selinux ]] && [[ "$(getenforce 2>/dev/null || true)" != "Disabled" ]]; then
+    if command -v semanage >/dev/null 2>&1; then
+        semanage fcontext -a -t dnsmasq_etc_t '/var/lib/blocker-adulte/blocklists(/.*)?' >/dev/null 2>&1 || \\
+            semanage fcontext -m -t dnsmasq_etc_t '/var/lib/blocker-adulte/blocklists(/.*)?' >/dev/null 2>&1 || true
+        command -v restorecon >/dev/null 2>&1 && restorecon -RF /var/lib/blocker-adulte/blocklists >/dev/null 2>&1 || true
+    fi
+    if command -v chcon >/dev/null 2>&1; then
+        chcon -R -t dnsmasq_etc_t /var/lib/blocker-adulte/blocklists >/dev/null 2>&1 || true
+    fi
+fi
+for aa_profile in /etc/apparmor.d/usr.sbin.dnsmasq /etc/apparmor.d/usr.bin.dnsmasq; do
+    [[ -f "\${aa_profile}" ]] || continue
+    command -v apparmor_parser >/dev/null 2>&1 || continue
+    install -d -m 0755 /etc/apparmor.d/local
+    aa_local="/etc/apparmor.d/local/\${aa_profile##*/}"
+    if ! grep -q '# >>> SafeZone blocker-adulte >>>' "\${aa_local}" 2>/dev/null; then
+        cat >> "\${aa_local}" <<'__SZ_AA_EOF__'
+# >>> SafeZone blocker-adulte >>>
+  /etc/dnsmasq.d/blocker-adulte.conf r,
+  /var/lib/blocker-adulte/blocklists/ r,
+  /var/lib/blocker-adulte/blocklists/*.conf r,
+  /run/dnsmasq-blocker-adulte.pid rw,
+# <<< SafeZone blocker-adulte <<<
+__SZ_AA_EOF__
+    fi
+    apparmor_parser -r "\${aa_profile}" >/dev/null 2>&1 || true
+done
 
 echo "[7/8] Writing systemd units (dynamic dnsmasq path, watchdogs, timers & path unit)..."
 install -d -m 0755 /etc/systemd/system

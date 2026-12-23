@@ -301,6 +301,8 @@ EOF
         if [[ "${en_now}" -eq "${want_en}" && "${ac_now}" -eq "${want_ac}" ]]; then
             pass "${tag}: unit ${u} restored (enabled=${en_now}, active=${ac_now})"
         else
+            systemctl status "${u}" --no-pager -l >&2 2>&1 || true
+            journalctl -u "${u}" -n 40 --no-pager >&2 2>&1 || true
             fail "${tag}: unit ${u} NOT restored (enabled=${en_now}/want ${want_en}, active=${ac_now}/want ${want_ac})"
         fi
         idx=$((idx + 1))

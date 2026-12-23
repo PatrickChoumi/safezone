@@ -77,7 +77,7 @@ export function buildDnsmasqConf(config: BlockerConfig): string {
     'bind-interfaces',
     'user=blocker-adulte',
     'group=blocker-adulte',
-    'pid-file=/run/blocker-adulte/dnsmasq.pid',
+    'pid-file=/run/dnsmasq-blocker-adulte.pid',
     'conf-dir=/var/lib/blocker-adulte/blocklists,*.conf',
     'domain-needed',
     'bogus-priv',

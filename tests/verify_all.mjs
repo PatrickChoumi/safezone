@@ -111,6 +111,31 @@ function writeExec(filePath, content) {
   return filePath;
 }
 
+function currentBootId() {
+  try {
+    return fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim() || 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
+function currentMono() {
+  try {
+    return String(Math.floor(Number(fs.readFileSync('/proc/uptime', 'utf8').trim().split(/\s+/)[0]) || 0));
+  } catch {
+    return '0';
+  }
+}
+
+function writeUnlockRecord(filePath, fields) {
+  const merged = { boot_id: 'test-previous-boot', mono: '0', ...fields };
+  const lines = [];
+  for (const [k, v] of Object.entries(merged)) lines.push(`${k}=${v}`);
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, `${lines.join('\n')}\n`);
+  return filePath;
+}
+
 function extractHeredocs(script) {
   // Extracts cat <<'__SZ_EOF__' > <target> ... __SZ_EOF__ blocks
   const files = [];
@@ -345,6 +370,17 @@ for (const fam of FAMILIES) {
     const instPath = writeExec(path.join(tmp, 'inst', `${fam}-${prof}.sh`), installer);
     const bRes = spawnSync('bash', ['-n', instPath], { encoding: 'utf8' });
     assert(bRes.status === 0, `bash -n installer-${fam}-${prof}.sh${bRes.stderr ? `: ${bRes.stderr.trim()}` : ''}`);
+    assert(
+      installer.includes("semanage fcontext -a -t dnsmasq_etc_t '/var/lib/blocker-adulte/blocklists(/.*)?'") &&
+        installer.includes('chcon -R -t dnsmasq_etc_t /var/lib/blocker-adulte/blocklists'),
+      `${fam}/${prof}: labels blocklists for SELinux dnsmasq_t`
+    );
+    assert(
+      installer.includes('/etc/apparmor.d/local/${aa_profile##*/}') &&
+        installer.includes('/var/lib/blocker-adulte/blocklists/*.conf r,') &&
+        installer.includes('/run/dnsmasq-blocker-adulte.pid rw,'),
+      `${fam}/${prof}: grants AppArmor dnsmasq profile access to blocklists and pidfile`
+    );
 
     // Balanced heredocs
     const opens = (installer.match(/<<'?__SZ_EOF__'?/g) || []).length;
@@ -403,6 +439,12 @@ for (const fam of FAMILIES) {
       } else if (file.content.startsWith('#!/usr/bin/env bash') || file.content.startsWith('#!/bin/bash')) {
         const r = spawnSync('bash', ['-n', fOut], { encoding: 'utf8' });
         assert(r.status === 0, `${tag}: bash -n ok${r.stderr ? ` (${r.stderr.trim()})` : ''}`);
+        if (/(blocker-safesearch|blocker-list-update|blocker-selfheal|blocker-edit)$/.test(file.target)) {
+          assert(
+            file.content.includes('label_blocklist') && file.content.includes('chcon -t dnsmasq_etc_t'),
+            `${tag}: relabels blocklists for confined dnsmasq`
+          );
+        }
       } else if (file.content.startsWith('#!/bin/sh')) {
         const r = spawnSync('sh', ['-n', fOut], { encoding: 'utf8' });
         assert(r.status === 0, `${tag}: POSIX sh -n ok${r.stderr ? ` (${r.stderr.trim()})` : ''}`);
@@ -431,7 +473,7 @@ for (const fam of FAMILIES) {
           assert(file.content.includes(`${expectedSbin}/blocker-uninstall`), `${tag}: watches ${expectedSbin}/blocker-uninstall`);
         }
       } else if (file.target === '/etc/dnsmasq.d/blocker-adulte.conf') {
-        for (const req of ['no-resolv', 'no-poll', 'listen-address=127.0.0.1', 'port=53', 'bind-interfaces', 'user=blocker-adulte', 'stop-dns-rebind', 'filter-rr=65']) {
+        for (const req of ['no-resolv', 'no-poll', 'listen-address=127.0.0.1', 'port=53', 'bind-interfaces', 'user=blocker-adulte', 'pid-file=/run/dnsmasq-blocker-adulte.pid', 'stop-dns-rebind', 'filter-rr=65']) {
           assert(file.content.includes(req), `${tag}: contains ${req}`);
         }
         if (cfg.blockEchAndSvcb) {
@@ -778,7 +820,10 @@ esac
   assert(r.status === 1 && r.stdout.includes('Cooling-off timer started (24h)'), 'uninstall starts 24h cooling-off');
   r = spawnSync('bash', [f, '1'], { input: 'partner-secret-42\n', encoding: 'utf8' });
   assert(r.status === 1 && r.stdout.includes('Cooling-off timer active'), 'uninstall blocks retry during cooling-off');
-  fs.writeFileSync(path.join(sbox, 'state', 'unlock-request'), String(Math.floor(Date.now() / 1000) - 25 * 3600));
+  writeUnlockRecord(path.join(sbox, 'state', 'unlock-request'), {
+    started: Math.floor(Date.now() / 1000) - 25 * 3600,
+    op: 'uninstall',
+  });
   r = spawnSync('bash', [f, '1'], { input: 'partner-secret-42\n', encoding: 'utf8' });
   const tokMatch = r.stdout.match(/Phase 1 token: ([A-Z2-9]{6})/);
   assert(r.status === 0 && Boolean(tokMatch), 'uninstall issues 6-char token after delay');
@@ -805,7 +850,43 @@ esac
   assert(rTamperPw.status === 1 && rTamperPw.stderr.includes('Invalid partner passphrase'), 'uninstall reads partner hash from baseline even when blocker.conf tampered');
   fs.writeFileSync(path.join(sbox, 'state', 'unlock-request'), 'not-a-timestamp');
   const rBadUnTs = spawnSync('bash', [f, '1'], { input: 'partner-secret-42\n', encoding: 'utf8' });
-  assert(rBadUnTs.status === 1 && rBadUnTs.stderr.includes('Invalid cooling-off timestamp reset'), 'uninstall rejects and resets tampered non-numeric timestamp');
+  assert(rBadUnTs.status === 1 && rBadUnTs.stderr.includes('Invalid cooling-off request reset'), 'uninstall rejects and resets tampered non-numeric timestamp');
+
+  // C4: uninstall request expires 24h after cooling-off window
+  writeUnlockRecord(path.join(sbox, 'state', 'unlock-request'), {
+    started: Math.floor(Date.now() / 1000) - (24 * 3600 + 25 * 3600),
+    op: 'uninstall',
+  });
+  const rExpiredUn = spawnSync('bash', [f, '1'], { input: 'partner-secret-42\n', encoding: 'utf8' });
+  assert(
+    rExpiredUn.status === 1 && rExpiredUn.stderr.includes('expired (24h window)') && !rExpiredUn.stdout.includes('Phase 1 token'),
+    'uninstall refuses a request older than delay + 24h window and restarts cooling-off'
+  );
+
+  // C4: uninstall detects a forward wall-clock jump within the same boot
+  writeUnlockRecord(path.join(sbox, 'state', 'unlock-request'), {
+    started: Math.floor(Date.now() / 1000) - 25 * 3600,
+    op: 'uninstall',
+    boot_id: currentBootId(),
+    mono: currentMono(),
+  });
+  const rJumpUn = spawnSync('bash', [f, '1'], { input: 'partner-secret-42\n', encoding: 'utf8' });
+  assert(
+    rJumpUn.status === 1 && rJumpUn.stderr.includes('Clock jump detected') && !rJumpUn.stdout.includes('Phase 1 token'),
+    'uninstall detects wall-clock jump via monotonic clock and resets timer'
+  );
+
+  // C4: after a reboot (different boot_id), elapsed wall time is honored within window
+  writeUnlockRecord(path.join(sbox, 'state', 'unlock-request'), {
+    started: Math.floor(Date.now() / 1000) - 25 * 3600,
+    op: 'uninstall',
+    boot_id: 'previous-boot-before-reboot',
+  });
+  const rAfterReboot = spawnSync('bash', [f, '1'], { input: 'partner-secret-42\n', encoding: 'utf8' });
+  assert(
+    rAfterReboot.status === 0 && rAfterReboot.stdout.includes('Phase 1 token:'),
+    'uninstall accepts request after reboot within delay + 24h window'
+  );
 }
 
 // 4h. blocker-audit detects DNS leak AND passes when environment is healthy
@@ -955,9 +1036,14 @@ echo '0.0.0.0'
   const logFile = path.join(sbox, 'actions.log');
   writeExec(path.join(mockBin, 'logger'), `#!/usr/bin/env bash\necho "LOG: $*" >> "${logFile}"\n`);
   writeExec(path.join(mockBin, 'systemctl'), `#!/usr/bin/env bash
-if [[ "$1" == "is-enabled" ]]; then echo "enabled"; exit 0; fi
+if [[ "$1" == "is-enabled" ]]; then
+    if [[ -f "${sbox}/resolver-disabled" ]]; then echo "disabled"; exit 1; fi
+    echo "enabled"; exit 0
+fi
 if [[ "$1" == "is-active" ]]; then exit 3; fi
 if [[ "$1" == "start" ]]; then echo "START: $2" >> "${logFile}"; exit 0; fi
+if [[ "$1" == "enable" ]]; then echo "ENABLE: $2" >> "${logFile}"; exit 0; fi
+if [[ "$1" == "unmask" ]]; then echo "UNMASK: $2" >> "${logFile}"; exit 0; fi
 `);
   writeExec(path.join(mockBin, 'nft'), `#!/usr/bin/env bash
 if [[ "$1" == "list" ]]; then exit 1; fi
@@ -982,6 +1068,18 @@ if [[ "$1" == "-f" ]]; then echo "NFT: $2" >> "${logFile}"; exit 0; fi
   assert(log.includes('INTERVAL=15'), 'blocker-guard rejects invalid/0 interval and defaults to 15');
   assert(log.includes('START: blocker-resolver.service'), 'blocker-guard restarts stopped resolver');
   assert(log.includes('NFT: /etc/nftables/blocker-adulte.nft'), 'blocker-guard reloads missing DNS/DoH nftables');
+
+  // C4: manually disabled/masked resolver is NOT treated as voluntary removal
+  fs.writeFileSync(path.join(sbox, 'resolver-disabled'), '1');
+  fs.writeFileSync(logFile, '');
+  spawnSync('bash', [f], { env: { ...process.env, PATH: `${mockBin}:${process.env.PATH}` }, encoding: 'utf8' });
+  const disabledLog = fs.readFileSync(logFile, 'utf8');
+  assert(
+    disabledLog.includes('ENABLE: blocker-resolver.service') && disabledLog.includes('START: blocker-resolver.service') &&
+      disabledLog.includes('REPAIR: blocker-resolver.service is disabled'),
+    'blocker-guard re-enables and restarts manually disabled resolver'
+  );
+  fs.rmSync(path.join(sbox, 'resolver-disabled'));
 
   // Opt-out path: must NOT restart or reload when uninstall-in-progress exists
   fs.writeFileSync(logFile, '');
@@ -1079,10 +1177,32 @@ if [[ "$1" == "-f" ]]; then echo "NFT: $2" >> "${logFile}"; exit 0; fi
   assert(fs.existsSync(persoPath) && fs.readFileSync(persoPath, 'utf8') === cleanPerso, 'blocker-selfheal restores completely deleted 50-perso.conf');
 
   // Self-heal restarts stopped blocker-list-update.timer too
-  writeExec(path.join(mockBin, 'systemctl'), `#!/usr/bin/env bash\nif [[ "$1" == "is-enabled" ]]; then echo "enabled"; exit 0; fi\nif [[ "$1" == "is-active" ]]; then exit 3; fi\nif [[ "$1" == "start" ]]; then echo "START: $2" >> "${logFile}"; exit 0; fi\n`);
+  writeExec(path.join(mockBin, 'systemctl'), `#!/usr/bin/env bash
+if [[ "$1" == "is-enabled" ]]; then
+    if [[ -f "${sbox}/units-disabled" ]]; then echo "disabled"; exit 1; fi
+    echo "enabled"; exit 0
+fi
+if [[ "$1" == "is-active" ]]; then exit 3; fi
+if [[ "$1" == "start" ]]; then echo "START: $2" >> "${logFile}"; exit 0; fi
+if [[ "$1" == "enable" ]]; then echo "ENABLE: $2" >> "${logFile}"; exit 0; fi
+if [[ "$1" == "unmask" ]]; then echo "UNMASK: $2" >> "${logFile}"; exit 0; fi
+`);
   fs.writeFileSync(logFile, '');
   spawnSync('bash', [f], { env: { ...process.env, PATH: `${mockBin}:${process.env.PATH}` }, encoding: 'utf8' });
   assert(fs.readFileSync(logFile, 'utf8').includes('START: blocker-list-update.timer'), 'blocker-selfheal restarts stopped blocker-list-update.timer');
+
+  // C4: self-heal repairs manually disabled units instead of accepting removal
+  fs.writeFileSync(path.join(sbox, 'units-disabled'), '1');
+  fs.writeFileSync(logFile, '');
+  spawnSync('bash', [f], { env: { ...process.env, PATH: `${mockBin}:${process.env.PATH}` }, encoding: 'utf8' });
+  const disabledShLog = fs.readFileSync(logFile, 'utf8');
+  assert(
+    disabledShLog.includes('ENABLE: blocker-resolver.service') &&
+      disabledShLog.includes('START: blocker-resolver.service') &&
+      disabledShLog.includes('REPAIR: re-enabling blocker-resolver.service'),
+    'blocker-selfheal re-enables and restarts manually disabled resolver'
+  );
+  fs.rmSync(path.join(sbox, 'units-disabled'));
 }
 
 // 4k. blocker-edit asymmetric Plucky-style lock tests
@@ -1135,7 +1255,9 @@ if [[ "$1" == "-f" ]]; then echo "NFT: $2" >> "${logFile}"; exit 0; fi
   }
 
   // Even while blocker.conf is tampered to 0h / empty hash, commit-config MUST enforce baseline locks!
-  const rTamperCommit = spawnSync('bash', [f, 'commit-config'], { input: 'wrong\n', env, encoding: 'utf8' });
+  const candLock = path.join(sbox, 'candidate-lock.conf');
+  fs.writeFileSync(candLock, origConf);
+  const rTamperCommit = spawnSync('bash', [f, 'commit-config', candLock], { input: 'wrong\n', env, encoding: 'utf8' });
   assert(rTamperCommit.status === 1 && rTamperCommit.stderr.includes('Invalid partner passphrase'), 'blocker-edit commit-config enforces baseline lock despite tampered blocker.conf');
 
   // Restore clean blocker.conf and add a decoy domain badXcom-like to verify exact dot escaping on remove
@@ -1152,7 +1274,12 @@ if [[ "$1" == "-f" ]]; then echo "NFT: $2" >> "${logFile}"; exit 0; fi
   assert(rStart.status === 1 && rStart.stdout.includes('Edit cooling-off started (24h)'), 'blocker-edit remove-domain enforces cooling-off start');
 
   // remove-domain succeeds after delay; dot escaping preserves axb.com!
-  fs.writeFileSync(path.join(stateDir, 'edit-unlock-request'), String(Math.floor(Date.now() / 1000) - 25 * 3600));
+  writeUnlockRecord(path.join(stateDir, 'edit-unlock-request'), {
+    started: Math.floor(Date.now() / 1000) - 25 * 3600,
+    op: 'remove-domain',
+    target: 'a.b.com',
+    extra: '',
+  });
   const rRem = spawnSync('bash', [f, 'remove-domain', 'a.b.com'], { input: 'guard-pw-99\n', env, encoding: 'utf8' });
   assert(rRem.status === 0 && rRem.stdout.includes('removed a.b.com'), 'blocker-edit remove-domain succeeds after delay + passphrase');
   const persoAfter = fs.readFileSync(path.join(blDir, '50-perso.conf'), 'utf8');
@@ -1167,7 +1294,54 @@ if [[ "$1" == "-f" ]]; then echo "NFT: $2" >> "${logFile}"; exit 0; fi
   // Non-numeric unlock timestamp is rejected & reset
   fs.writeFileSync(path.join(stateDir, 'edit-unlock-request'), 'tampered-text');
   const rBadTs = spawnSync('bash', [f, 'remove-domain', 'axb.com'], { input: 'guard-pw-99\n', env, encoding: 'utf8' });
-  assert(rBadTs.status === 1 && rBadTs.stderr.includes('Invalid cooling-off timestamp reset'), 'blocker-edit resets tampered cooling-off timestamp');
+  assert(rBadTs.status === 1 && rBadTs.stderr.includes('cooling-off request reset'), 'blocker-edit resets tampered cooling-off timestamp');
+
+  // Cooling-off tied to the requested domain: another domain cannot reuse it (C4)
+  fs.rmSync(path.join(stateDir, 'edit-unlock-request'), { force: true });
+  const rStartOther = spawnSync('bash', [f, 'remove-domain', 'axb.com'], { input: 'guard-pw-99\n', env, encoding: 'utf8' });
+  assert(rStartOther.status === 1 && rStartOther.stdout.includes('Edit cooling-off started'), 'blocker-edit starts cooling-off for axb.com');
+  writeUnlockRecord(path.join(stateDir, 'edit-unlock-request'), {
+    started: Math.floor(Date.now() / 1000) - 25 * 3600,
+    op: 'remove-domain',
+    target: 'axb.com',
+    extra: '',
+  });
+  const rMismatch = spawnSync('bash', [f, 'remove-domain', 'a.b.com'], { input: 'guard-pw-99\n', env, encoding: 'utf8' });
+  assert(
+    rMismatch.status === 1 && rMismatch.stderr.includes('mismatched cooling-off request reset') &&
+      fs.readFileSync(path.join(blDir, '50-perso.conf'), 'utf8').includes('address=/axb.com/#'),
+    'blocker-edit refuses to reuse cooling-off from another domain and resets timer'
+  );
+
+  // C4: edit cooling-off expires 24h after the delay window
+  writeUnlockRecord(path.join(stateDir, 'edit-unlock-request'), {
+    started: Math.floor(Date.now() / 1000) - (24 * 3600 + 25 * 3600),
+    op: 'remove-domain',
+    target: 'axb.com',
+    extra: '',
+  });
+  const rEditExpired = spawnSync('bash', [f, 'remove-domain', 'axb.com'], { input: 'guard-pw-99\n', env, encoding: 'utf8' });
+  assert(
+    rEditExpired.status === 1 && rEditExpired.stderr.includes('expired (24h window)') &&
+      fs.readFileSync(path.join(blDir, '50-perso.conf'), 'utf8').includes('address=/axb.com/#'),
+    'blocker-edit refuses expired cooling-off request and keeps domain blocked'
+  );
+
+  // C4: edit cooling-off detects wall-clock jump via monotonic clock
+  writeUnlockRecord(path.join(stateDir, 'edit-unlock-request'), {
+    started: Math.floor(Date.now() / 1000) - 25 * 3600,
+    op: 'remove-domain',
+    target: 'axb.com',
+    extra: '',
+    boot_id: currentBootId(),
+    mono: currentMono(),
+  });
+  const rEditJump = spawnSync('bash', [f, 'remove-domain', 'axb.com'], { input: 'guard-pw-99\n', env, encoding: 'utf8' });
+  assert(
+    rEditJump.status === 1 && rEditJump.stderr.includes('Clock jump detected') &&
+      fs.readFileSync(path.join(blDir, '50-perso.conf'), 'utf8').includes('address=/axb.com/#'),
+    'blocker-edit detects clock jump via monotonic clock and resets timer'
+  );
 }
 
 // 4l. NetworkManager 90-blocker-adulte dispatcher test
@@ -1352,18 +1526,28 @@ echo '0.0.0.0'
   assert(r.stdout.includes('DoT 853 (1.1.1.1/853) IS OPEN!'), 'audit flags open DoT port 853');
 }
 
-// 4p. blocker-edit commit-config test
+// 4p. blocker-edit commit-config two-step pending flow (C3)
 {
   const sbox = path.join(tmp, 'edit-cc');
   const stateDir = path.join(sbox, 'state');
   const baseDir = path.join(stateDir, 'baseline');
   const runDir = path.join(sbox, 'run');
+  const mockBin = path.join(sbox, 'bin');
   fs.mkdirSync(baseDir, { recursive: true });
   fs.mkdirSync(runDir, { recursive: true });
+  fs.mkdirSync(mockBin, { recursive: true });
+  const restartLog = path.join(sbox, 'restarts.log');
+  writeExec(path.join(mockBin, 'systemctl'), `#!/usr/bin/env bash\necho "$*" >> "${restartLog}"\nexit 0\n`);
   const confPath = path.join(sbox, 'blocker.conf');
-  const newConf = 'BLOCKER_COOLING_OFF_HOURS="12"\nBLOCKER_PARTNER_SHA256=""\n# committed\n';
-  fs.writeFileSync(confPath, newConf);
-  fs.writeFileSync(path.join(runDir, 'config-edit-authorized'), '1');
+  const origConf = 'BLOCKER_COOLING_OFF_HOURS="12"\nBLOCKER_PARTNER_SHA256=""\n# original\n';
+  const newConf = 'BLOCKER_COOLING_OFF_HOURS="24"\nBLOCKER_PARTNER_SHA256=""\n# candidate\n';
+  const newConf2 = 'BLOCKER_COOLING_OFF_HOURS="48"\nBLOCKER_PARTNER_SHA256=""\n# candidate-v2\n';
+  fs.writeFileSync(confPath, origConf);
+  fs.writeFileSync(path.join(baseDir, 'blocker.conf'), origConf);
+  fs.writeFileSync(
+    path.join(baseDir, 'blocker.conf.sha256'),
+    `${crypto.createHash('sha256').update(origConf).digest('hex')}  ${confPath}\n`
+  );
   const f = writeExec(
     path.join(sbox, 'edit-cc.sh'),
     bg
@@ -1373,15 +1557,68 @@ echo '0.0.0.0'
       .replaceAll('/var/lib/blocker-adulte', stateDir)
       .replaceAll('/run/blocker-adulte', runDir)
   );
-  // First call starts 12h cooling-off
-  const r1 = spawnSync('bash', [f, 'commit-config'], { encoding: 'utf8' });
-  assert(r1.status === 1 && r1.stdout.includes('Edit cooling-off started (12h)'), 'commit-config starts cooling-off');
-  // Simulate elapsed delay -> commits baseline & removes config-edit-authorized
-  fs.writeFileSync(path.join(stateDir, 'edit-unlock-request'), String(Math.floor(Date.now() / 1000) - 13 * 3600));
-  const r2 = spawnSync('bash', [f, 'commit-config'], { encoding: 'utf8' });
-  assert(r2.status === 0 && r2.stdout.includes('saved as new baseline'), 'commit-config succeeds after delay');
-  assert(fs.readFileSync(path.join(baseDir, 'blocker.conf'), 'utf8') === newConf, 'commit-config updated baseline blocker.conf');
-  assert(!fs.existsSync(path.join(runDir, 'config-edit-authorized')), 'commit-config cleared config-edit-authorized flag');
+  const env = { ...process.env, PATH: `${mockBin}:${process.env.PATH}` };
+  const pendingPath = path.join(stateDir, 'pending', 'blocker.conf');
+
+  // No pending config and no candidate -> explicit error, nothing modified
+  let r = spawnSync('bash', [f, 'commit-config'], { env, encoding: 'utf8' });
+  assert(r.status === 1 && r.stderr.includes('no pending configuration'), 'commit-config without pending or candidate fails explicitly');
+  assert(fs.readFileSync(confPath, 'utf8') === origConf, 'commit-config no-op leaves blocker.conf untouched');
+
+  // Invalid shell syntax candidate is rejected before staging
+  const badCand = path.join(sbox, 'bad.conf');
+  fs.writeFileSync(badCand, 'if then fi (\n');
+  r = spawnSync('bash', [f, 'commit-config', badCand], { env, encoding: 'utf8' });
+  assert(r.status === 1 && r.stderr.includes('invalid shell syntax') && !fs.existsSync(pendingPath), 'commit-config rejects syntactically invalid candidate');
+
+  // Stage a valid candidate -> pending file created, cooling-off starts, active config untouched
+  const cand1 = path.join(sbox, 'candidate1.conf');
+  fs.writeFileSync(cand1, newConf);
+  r = spawnSync('bash', [f, 'commit-config', cand1], { env, encoding: 'utf8' });
+  assert(r.status === 1 && r.stdout.includes('Edit cooling-off started (12h)'), 'commit-config stage starts cooling-off');
+  assert(fs.existsSync(pendingPath) && fs.readFileSync(pendingPath, 'utf8') === newConf, 'commit-config stores candidate in pending file');
+  assert((fs.statSync(pendingPath).mode & 0o777) === 0o600, 'pending candidate config is root-only (0600)');
+  assert(fs.readFileSync(confPath, 'utf8') === origConf, 'staged candidate does not touch live blocker.conf');
+  assert(fs.readFileSync(path.join(baseDir, 'blocker.conf'), 'utf8') === origConf, 'staged candidate does not touch baseline');
+
+  // Retry before delay is refused
+  r = spawnSync('bash', [f, 'commit-config'], { env, encoding: 'utf8' });
+  assert(r.status === 1 && r.stdout.includes('Edit cooling-off active'), 'commit-config apply blocked during cooling-off');
+  assert(fs.readFileSync(confPath, 'utf8') === origConf, 'blocker.conf still untouched during cooling-off');
+
+  // Stage a DIFFERENT candidate -> unlock hash mismatch resets timer, still not applied
+  const cand2 = path.join(sbox, 'candidate2.conf');
+  fs.writeFileSync(cand2, newConf2);
+  r = spawnSync('bash', [f, 'commit-config', cand2], { env, encoding: 'utf8' });
+  assert(r.status === 1 && r.stderr.includes('mismatched cooling-off request reset'), 'commit-config resets timer when candidate changes');
+  assert(fs.readFileSync(pendingPath, 'utf8') === newConf2, 'pending candidate updated to new proposal');
+  assert(fs.readFileSync(confPath, 'utf8') === origConf, 'changed candidate not applied before new delay');
+
+  // Simulate elapsed delay for the exact pending hash -> apply atomically as baseline
+  const pendingHash = crypto.createHash('sha256').update(newConf2).digest('hex');
+  writeUnlockRecord(path.join(stateDir, 'edit-unlock-request'), {
+    started: Math.floor(Date.now() / 1000) - 13 * 3600,
+    op: 'commit-config',
+    target: 'blocker.conf',
+    extra: pendingHash,
+  });
+  r = spawnSync('bash', [f, 'commit-config'], { env, encoding: 'utf8' });
+  assert(r.status === 0 && r.stdout.includes('applied as new baseline'), 'commit-config applies pending candidate after delay');
+  assert(fs.readFileSync(confPath, 'utf8') === newConf2, 'commit-config installed pending config atomically');
+  assert(fs.readFileSync(path.join(baseDir, 'blocker.conf'), 'utf8') === newConf2, 'commit-config updated baseline blocker.conf');
+  assert(
+    fs.readFileSync(path.join(baseDir, 'blocker.conf.sha256'), 'utf8').startsWith(
+      crypto.createHash('sha256').update(newConf2).digest('hex')
+    ),
+    'commit-config refreshed baseline blocker.conf SHA-256'
+  );
+  assert(!fs.existsSync(pendingPath), 'commit-config consumes pending candidate');
+  assert(!fs.existsSync(path.join(stateDir, 'edit-unlock-request')), 'commit-config clears unlock request');
+  assert(!fs.existsSync(path.join(runDir, 'config-edit-authorized')), 'commit-config clears config-edit-authorized flag');
+  assert(
+    fs.existsSync(restartLog) && fs.readFileSync(restartLog, 'utf8').includes('restart blocker-resolver.service blocker-guard.service'),
+    'commit-config restarted resolver and guard services'
+  );
 }
 
 // 4q. End-to-end sandboxed INSTALLER (ALL 6 OS families) + 4-phase UNINSTALL (debian & atomic)
@@ -1397,6 +1634,7 @@ echo '0.0.0.0'
       ['/etc/systemd/resolved.conf.d', path.join(root, 'etc/systemd/resolved.conf.d')],
       ['/etc/systemd/system', path.join(root, 'etc/systemd/system')],
       ['/etc/NetworkManager/dispatcher.d', path.join(root, 'etc/NetworkManager/dispatcher.d')],
+      ['/etc/apparmor.d', path.join(root, 'etc/apparmor.d')],
       ['/etc/opensnitchd/rules', path.join(root, 'etc/opensnitchd/rules')],
       ['/etc/audit/rules.d', path.join(root, 'etc/audit/rules.d')],
       ['/etc/firefox/policies', path.join(root, 'etc/firefox/policies')],
@@ -1459,7 +1697,7 @@ echo '0.0.0.0'
     fs.writeFileSync(path.join(root, nftPersist), '# user existing rule\nflush ruleset\n');
 
     const cmdLog = path.join(sbox, 'cmds.log');
-    for (const tool of ['apt-get', 'dnf', 'rpm-ostree', 'pacman', 'zypper', 'apk', 'useradd', 'userdel', 'groupdel', 'deluser', 'augenrules', 'restorecon', 'update-initramfs', 'dracut', 'mkinitcpio', 'chattr', 'logger', 'NetworkManager']) {
+    for (const tool of ['apt-get', 'dnf', 'rpm-ostree', 'pacman', 'zypper', 'apk', 'useradd', 'userdel', 'groupdel', 'deluser', 'augenrules', 'restorecon', 'semanage', 'chcon', 'apparmor_parser', 'update-initramfs', 'dracut', 'mkinitcpio', 'chattr', 'logger', 'NetworkManager']) {
       writeExec(path.join(mockBin, tool), `#!/usr/bin/env bash\necho "${tool}: $*" >> "${cmdLog}"\nexit 0\n`);
     }
     writeExec(path.join(mockBin, 'dnsmasq'), `#!/usr/bin/env bash\necho "dnsmasq: $*" >> "${cmdLog}"\nexit 0\n`);
