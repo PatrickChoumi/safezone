@@ -1721,7 +1721,7 @@ if [[ -n "\${MISSING_PKGS// /}" ]]; then
     exit 0
 fi`
       : config.osFamily === 'arch'
-      ? 'pacman -S --needed --noconfirm dnsmasq nftables audit bind e2fsprogs curl'
+      ? 'pacman -Sy --noconfirm && pacman -S --needed --noconfirm dnsmasq nftables audit bind e2fsprogs curl'
       : config.osFamily === 'suse'
       ? 'zypper --non-interactive install dnsmasq nftables audit bind-utils e2fsprogs curl'
       : 'apk add dnsmasq nftables audit bind-tools e2fsprogs curl';
@@ -1767,16 +1767,21 @@ TX_BACKUP_LIST="\${TX_STAGE}/backed-up.list"
 TX_ABSENT_LIST="\${TX_STAGE}/absent.list"
 TX_GLOB_LIST="\${TX_STAGE}/glob.list"
 TX_IMMUTABLE_LIST="\${TX_STAGE}/immutable.list"
+TX_STATE_FILE="\${TX_STAGE}/prestate.list"
+TX_TABLE_DUMP="\${TX_STAGE}/tables"
+TX_UNITS="blocker-resolver.service blocker-guard.service blocker-selfheal.service blocker-selfheal.timer blocker-list-update.service blocker-list-update.timer blocker-policies.service blocker-policies.path"
+TX_TABLES="ip:blocker_adulte_nat inet:blocker_adulte inet:blocker_adulte_boot inet:blocker_adulte_tunnels ip:blocker_adulte_base_nat inet:blocker_adulte_base"
 TX_SNAPSHOT_OK=1
 TX_DNSMASQ_ENABLED=0
 TX_DNSMASQ_ACTIVE=0
 TX_NFTABLES_ENABLED=0
 TX_NFTABLES_ACTIVE=0
-mkdir -p "\${TX_BACKUP}"
+mkdir -p "\${TX_BACKUP}" "\${TX_TABLE_DUMP}"
 : > "\${TX_BACKUP_LIST}"
 : > "\${TX_ABSENT_LIST}"
 : > "\${TX_GLOB_LIST}"
 : > "\${TX_IMMUTABLE_LIST}"
+: > "\${TX_STATE_FILE}"
 
 sz_list_has() {
     local list="$1" needle="$2"
@@ -1845,8 +1850,28 @@ sz_track_glob() {
     done < <(compgen -G "\${pat}" || true)
 }
 
+sz_unit_enabled_flag() {
+    local raw
+    raw="$(systemctl is-enabled "$1" 2>/dev/null || true)"
+    case "\${raw}" in
+        enabled|enabled-runtime|linked|linked-runtime) echo 1 ;;
+        *) echo 0 ;;
+    esac
+}
+
+sz_verify_unit_state() {
+    local u="$1" want_en="$2" want_ac="$3" en_now ac_now=0
+    en_now="$(sz_unit_enabled_flag "\${u}")"
+    systemctl is-active --quiet "\${u}" 2>/dev/null && ac_now=1 || true
+    if [[ "\${en_now}" -ne "\${want_en}" || "\${ac_now}" -ne "\${want_ac}" ]]; then
+        echo "[ROLLBACK] ERROR: unit \${u} not restored (enabled=\${en_now}/want \${want_en}, active=\${ac_now}/want \${want_ac})" >&2
+        return 1
+    fi
+    return 0
+}
+
 sz_rollback() {
-    local rc="$1" p pat src t
+    local rc="$1" p pat src t now_state
     local RB_FAIL=0
     echo "[ROLLBACK] Installation failed (exit \${rc}) — reverting ALL SafeZone changes..." >&2
     set +e
@@ -1930,8 +1955,12 @@ sz_rollback() {
         done < <(awk '{ lines[NR] = $0 } END { for (i = NR; i >= 1; i--) print lines[i] }' "\${TX_IMMUTABLE_LIST}")
     fi
 
-    # Restore dnsmasq.service / nftables.service enable+active state
+    # Restore service/unit/table runtime state captured before the transaction.
+    # A failed re-install over an existing SafeZone install must leave the
+    # previous protection enabled, active and with its nftables tables loaded.
     if command -v systemctl >/dev/null 2>&1; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        # Restore dnsmasq.service / nftables.service enable+active state
         if [[ "\${TX_DNSMASQ_ENABLED}" -eq 1 ]]; then
             systemctl enable dnsmasq.service >/dev/null 2>&1 || true
         else
@@ -1952,6 +1981,36 @@ sz_rollback() {
         else
             systemctl stop nftables.service >/dev/null 2>&1 || true
         fi
+        if [[ -f "\${TX_STATE_FILE}" ]]; then
+            # Re-enable/disable blocker-* units as they were before the transaction
+            while read -r kind a b c; do
+                [[ "\${kind}" == "unit" ]] || continue
+                if [[ "\${b}" -eq 1 ]]; then
+                    systemctl enable "\${a}" >/dev/null 2>&1 || true
+                else
+                    systemctl disable "\${a}" >/dev/null 2>&1 || true
+                fi
+            done < "\${TX_STATE_FILE}"
+            # Reload every pre-existing nftables table from its captured dump
+            while read -r kind a b c; do
+                [[ "\${kind}" == "table" ]] || continue
+                if [[ "\${c}" == "present" ]]; then
+                    nft delete table "\${a}" "\${b}" >/dev/null 2>&1 || true
+                    if [[ -s "\${TX_TABLE_DUMP}/\${a}_\${b}.nft" ]]; then
+                        nft -f "\${TX_TABLE_DUMP}/\${a}_\${b}.nft" >/dev/null 2>&1 || true
+                    fi
+                fi
+            done < "\${TX_STATE_FILE}"
+            # Restart previously-active units after their files & tables are back
+            while read -r kind a b c; do
+                [[ "\${kind}" == "unit" ]] || continue
+                if [[ "\${c}" -eq 1 ]]; then
+                    systemctl start "\${a}" >/dev/null 2>&1 || true
+                else
+                    systemctl stop "\${a}" >/dev/null 2>&1 || true
+                fi
+            done < "\${TX_STATE_FILE}"
+        fi
     fi
 
     if [[ "\${TX_CREATED_USER}" -eq 1 ]]; then
@@ -1969,8 +2028,25 @@ sz_rollback() {
     fi`}
 
     command -v augenrules >/dev/null 2>&1 && augenrules --load >/dev/null 2>&1 || true
-    systemctl daemon-reload >/dev/null 2>&1 || true
     systemctl restart systemd-resolved >/dev/null 2>&1 || true
+
+    # Verify that every unit and nftables table is back to its captured state
+    if command -v systemctl >/dev/null 2>&1 && [[ -f "\${TX_STATE_FILE}" ]]; then
+        while read -r kind a b c; do
+            case "\${kind}" in
+                unit)
+                    sz_verify_unit_state "\${a}" "\${b}" "\${c}" || RB_FAIL=1
+                    ;;
+                table)
+                    if nft list table "\${a}" "\${b}" >/dev/null 2>&1; then now_state="present"; else now_state="absent"; fi
+                    if [[ "\${now_state}" != "\${c}" ]]; then
+                        echo "[ROLLBACK] ERROR: nft table \${a} \${b} not restored (state=\${now_state}, want \${c})" >&2
+                        RB_FAIL=1
+                    fi
+                    ;;
+            esac
+        done < "\${TX_STATE_FILE}"
+    fi
     if [[ "\${RB_FAIL}" -eq 0 ]]; then
         echo "[ROLLBACK] Complete — system restored to pre-install state." >&2
         return 0
@@ -2043,7 +2119,25 @@ if command -v systemctl >/dev/null 2>&1; then
     systemctl is-active --quiet dnsmasq.service 2>/dev/null && TX_DNSMASQ_ACTIVE=1 || true
     systemctl is-enabled --quiet nftables.service 2>/dev/null && TX_NFTABLES_ENABLED=1 || true
     systemctl is-active --quiet nftables.service 2>/dev/null && TX_NFTABLES_ACTIVE=1 || true
+    # Snapshot blocker-* unit enable/active state so rollback restores an existing install
+    for u in \${TX_UNITS}; do
+        unit_en="$(sz_unit_enabled_flag "\${u}")"
+        unit_ac=0
+        systemctl is-active --quiet "\${u}" 2>/dev/null && unit_ac=1 || true
+        printf 'unit %s %s %s\\n' "\${u}" "\${unit_en}" "\${unit_ac}" >> "\${TX_STATE_FILE}"
+    done
 fi
+# Snapshot presence and exact ruleset of every nftables table
+# shellcheck disable=SC2086
+for spec in \${TX_TABLES}; do
+    tf="\${spec%%:*}"; tn="\${spec#*:}"
+    if nft list table "\${tf}" "\${tn}" >/dev/null 2>&1; then
+        printf 'table %s %s present\\n' "\${tf}" "\${tn}" >> "\${TX_STATE_FILE}"
+        nft list table "\${tf}" "\${tn}" > "\${TX_TABLE_DUMP}/\${tf}_\${tn}.nft" 2>/dev/null || true
+    else
+        printf 'table %s %s absent\\n' "\${tf}" "\${tn}" >> "\${TX_STATE_FILE}"
+    fi
+done
 
 if [[ "\${TX_SNAPSHOT_OK}" -ne 1 ]]; then
     echo "ERROR: failed to snapshot pre-existing state; aborting before any change." >&2

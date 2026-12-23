@@ -2447,6 +2447,17 @@ section('5. Evaluator & validator unit tests');
       debInst.includes('children before parents'),
     'rollback snapshots/clears nested immutable flags recursively and aborts restore on failed removal'
   );
+  assert(
+    debInst.includes('TX_STATE_FILE=') &&
+      debInst.includes('TX_TABLE_DUMP=') &&
+      debInst.includes('sz_verify_unit_state()') &&
+      debInst.includes("printf 'unit %s %s %s") &&
+      debInst.includes("printf 'table %s %s present") &&
+      debInst.includes('nft list table "${tf}" "${tn}" > "${TX_TABLE_DUMP}/${tf}_${tn}.nft"') &&
+      debInst.includes('not restored (enabled=') &&
+      debInst.includes('nft table ${a} ${b} not restored'),
+    'rollback snapshots, restores and verifies blocker-* units and nftables tables for existing installs (C2)'
+  );
   const archInst = bg.buildSelfContainedInstaller({ ...rp.DEFAULT_CONFIG, osFamily: 'arch', mkinitcpioHook: true }, PERSONAL);
   assert(archInst.includes('/etc/mkinitcpio.conf.avant-blocker-adulte') && archInst.includes('run_latehook()'), 'arch installer edits mkinitcpio.conf with backup and uses run_latehook');
   assert(
@@ -2724,6 +2735,8 @@ if (exportVmDir) {
     }
     for (const marker of [
       'uninstall_all_phases',
+      'check_rollback_existing',
+      'NOT restored (enabled=',
       'vm-preflight-test.sh',
       'blocker-audit',
       'exit 42',

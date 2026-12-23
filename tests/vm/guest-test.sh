@@ -142,6 +142,12 @@ uninstall_all_phases() {
     fi
 }
 
+same_file() {
+    local a="$1" b="$2"
+    [[ -f "$a" && -f "$b" ]] || return 1
+    [[ "$(sha256sum "$a" | awk '{print $1}')" == "$(sha256sum "$b" | awk '{print $1}')" ]]
+}
+
 dump_diag() {
     echo "--- resolver diagnostics ---" >&2
     resolvectl status 2>&1 | sed -n '1,60p' >&2 || true
@@ -208,7 +214,7 @@ EOF
         cat "${rb_log}" >&2
         fail "${tag}: missing '[ROLLBACK] Complete' in rollback log"
     fi
-    if cmp -s "${snap_file}" "${NFT_PERSIST}"; then
+    if same_file "${snap_file}" "${NFT_PERSIST}"; then
         pass "${tag}: ${NFT_PERSIST} restored byte-for-byte"
     else
         fail "${tag}: ${NFT_PERSIST} differs after rollback"
@@ -221,6 +227,138 @@ EOF
             fail "${tag}: leftover after rollback: ${gone}"
         fi
     done
+}
+
+# C2: a failed re-install over an EXISTING SafeZone install must restore the
+# previous protection (units enabled/active + nftables tables loaded), not
+# leave the machine silently unprotected.
+check_rollback_existing() {
+    local prof="$1"
+    local inst="$2"
+    local tag="${FAMILY}/${prof}-rollback-existing"
+    local fake_bin="/tmp/sz-fail-bin-reinstall"
+    local marker="/tmp/sz-inject-fail-reinstall"
+    local orig_path="${PATH}"
+    local units="blocker-resolver.service blocker-guard.service blocker-selfheal.timer blocker-list-update.timer blocker-policies.path"
+    local tables="ip:blocker_adulte_nat inet:blocker_adulte inet:blocker_adulte_tunnels"
+    local state_dir="/tmp/sz-prefail-${prof}"
+    local u t tf tn idx now_state want_state want_en want_ac en_raw en_now ac_now i ready
+
+    rm -rf "${state_dir}" "${fake_bin}" "${marker}"
+    mkdir -p "${state_dir}" "${fake_bin}"
+    for u in ${units}; do
+        systemctl is-enabled "${u}" >/dev/null 2>&1 && echo 1 || echo 0
+        systemctl is-active --quiet "${u}" >/dev/null 2>&1 && echo 1 || echo 0
+    done > "${state_dir}/units"
+    for t in ${tables}; do
+        tf="${t%%:*}"; tn="${t#*:}"
+        if nft list table "${tf}" "${tn}" >/dev/null 2>&1; then echo present; else echo absent; fi
+    done > "${state_dir}/tables"
+    cp -a "${NFT_PERSIST}" "${state_dir}/nft-persist"
+    sha256sum /etc/blocker-adulte/blocker.conf | awk '{print $1}' > "${state_dir}/conf.sha"
+    sha256sum /etc/nftables/blocker-adulte.nft | awk '{print $1}' > "${state_dir}/nft.sha"
+
+    : > "${marker}"
+    cat > "${fake_bin}/nft" <<EOF
+#!/usr/bin/env bash
+if [[ -f "${marker}" && "\${1:-}" == "-f" ]]; then
+    rm -f "${marker}"
+    echo "INJECTED: simulated nft -f failure during reinstall" >&2
+    exit 1
+fi
+PATH="${orig_path}:/usr/local/sbin:/usr/sbin:/sbin" exec nft "\$@"
+EOF
+    chmod 0755 "${fake_bin}/nft"
+
+    local rb_log="${LOG_DIR}/${FAMILY}-${prof}-rollback-existing.log"
+    set +e
+    env PATH="${fake_bin}:${PATH}" bash "${inst}" >"${rb_log}" 2>&1
+    local rc=$?
+    set -e
+    rm -rf "${fake_bin}" "${marker}"
+
+    if [[ "${rc}" -ne 0 ]]; then
+        pass "${tag}: reinstall exited non-zero (${rc}) on injected failure"
+    else
+        fail "${tag}: reinstall unexpectedly succeeded despite injected failure"
+    fi
+    if grep -q "\[ROLLBACK\] Complete" "${rb_log}"; then
+        pass "${tag}: rollback completed cleanly"
+    else
+        tail -n 80 "${rb_log}" >&2
+        fail "${tag}: missing '[ROLLBACK] Complete' on reinstall failure"
+    fi
+
+    idx=0
+    for u in ${units}; do
+        want_en="$(sed -n "$((idx * 2 + 1))p" "${state_dir}/units")"
+        want_ac="$(sed -n "$((idx * 2 + 2))p" "${state_dir}/units")"
+        en_raw="$(systemctl is-enabled "${u}" 2>/dev/null || true)"
+        en_now=0
+        case "${en_raw}" in enabled|enabled-runtime|linked|linked-runtime) en_now=1 ;; esac
+        ac_now=0
+        systemctl is-active --quiet "${u}" >/dev/null 2>&1 && ac_now=1 || true
+        if [[ "${en_now}" -eq "${want_en}" && "${ac_now}" -eq "${want_ac}" ]]; then
+            pass "${tag}: unit ${u} restored (enabled=${en_now}, active=${ac_now})"
+        else
+            fail "${tag}: unit ${u} NOT restored (enabled=${en_now}/want ${want_en}, active=${ac_now}/want ${want_ac})"
+        fi
+        idx=$((idx + 1))
+    done
+
+    idx=0
+    for t in ${tables}; do
+        tf="${t%%:*}"; tn="${t#*:}"
+        now_state=absent
+        nft list table "${tf}" "${tn}" >/dev/null 2>&1 && now_state=present
+        want_state="$(sed -n "$((idx + 1))p" "${state_dir}/tables")"
+        if [[ "${now_state}" == "${want_state}" ]]; then
+            pass "${tag}: nft table ${tf} ${tn} restored (${now_state})"
+        else
+            fail "${tag}: nft table ${tf} ${tn} NOT restored (state=${now_state}, want ${want_state})"
+        fi
+        idx=$((idx + 1))
+    done
+    if nft list table ip blocker_adulte_nat 2>/dev/null | grep -q 'redirect to :53'; then
+        pass "${tag}: DNS redirect rule active after rollback"
+    else
+        fail "${tag}: DNS redirect rule missing after rollback"
+    fi
+
+    if same_file "${state_dir}/nft-persist" "${NFT_PERSIST}"; then
+        pass "${tag}: ${NFT_PERSIST} restored byte-for-byte"
+    else
+        fail "${tag}: ${NFT_PERSIST} differs after failed reinstall"
+    fi
+    if [[ "$(sha256sum /etc/blocker-adulte/blocker.conf | awk '{print $1}')" == "$(cat "${state_dir}/conf.sha")" ]]; then
+        pass "${tag}: blocker.conf restored byte-for-byte"
+    else
+        fail "${tag}: blocker.conf differs after failed reinstall"
+    fi
+    if [[ "$(sha256sum /etc/nftables/blocker-adulte.nft | awk '{print $1}')" == "$(cat "${state_dir}/nft.sha")" ]]; then
+        pass "${tag}: blocker-adulte.nft restored byte-for-byte"
+    else
+        fail "${tag}: blocker-adulte.nft differs after failed reinstall"
+    fi
+
+    ready=0
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        if dig +short +time=1 +tries=1 @127.0.0.1 dns.google >/dev/null 2>&1; then ready=1; break; fi
+        sleep 1
+    done
+    if bash "${SBIN_DIR}/blocker-audit" >"${LOG_DIR}/${FAMILY}-${prof}-audit-post-rollback.log" 2>&1; then
+        pass "${tag}: blocker-audit passed after rollback"
+    else
+        cat "${LOG_DIR}/${FAMILY}-${prof}-audit-post-rollback.log" >&2
+        fail "${tag}: blocker-audit failed after rollback"
+    fi
+    if [[ "${ready}" -eq 1 ]]; then
+        pass "${tag}: resolver answers after rollback"
+    else
+        dump_diag
+        fail "${tag}: resolver does not answer after rollback"
+    fi
+    rm -rf "${state_dir}"
 }
 
 # ---------------------------------------------------------------------------
@@ -277,6 +415,8 @@ for prof in "${PROFILES[@]}"; do
         pass "${tag}: fresh install exited 0"
     else
         cat "${inst_log}" >&2
+        systemctl status blocker-resolver.service --no-pager -l >&2 2>&1 || true
+        journalctl -xeu blocker-resolver.service --no-pager -n 40 >&2 2>&1 || true
         fail "${tag}: fresh install failed"
         continue
     fi
@@ -302,6 +442,9 @@ for prof in "${PROFILES[@]}"; do
         cat "${LOG_DIR}/${FAMILY}-${prof}-audit.log" >&2
         fail "${tag}: blocker-audit reported failures"
     fi
+
+    # 4b. Injected failure over the EXISTING install must restore protection
+    check_rollback_existing "${prof}" "${inst}"
 
     # 5. Idempotent re-install over existing hardened files (including chattr +i)
     reinst_log="${LOG_DIR}/${FAMILY}-${prof}-reinstall.log"
