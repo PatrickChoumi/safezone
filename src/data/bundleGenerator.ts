@@ -617,20 +617,15 @@ UNLOCK_FILE="\${STATEDIR}/edit-unlock-request"
 AUTH_FLAG="/run/blocker-adulte/config-edit-authorized"
 LOCK_CONF="\${CONF}"
 [[ -r "\${BASEDIR}/blocker.conf" ]] && LOCK_CONF="\${BASEDIR}/blocker.conf"
+# Lock settings are authoritative only from the protected baseline/config file.
+# Never honor BLOCKER_COOLING_OFF_HOURS / BLOCKER_PARTNER_SHA256 from the caller's environment.
+unset BLOCKER_COOLING_OFF_HOURS BLOCKER_PARTNER_SHA256
 # shellcheck source=/dev/null
 [[ -r "\${LOCK_CONF}" ]] && source "\${LOCK_CONF}"
 
-if [[ -n "\${BLOCKER_COOLING_OFF_HOURS+x}" ]]; then
-    COOLING_HOURS="\${BLOCKER_COOLING_OFF_HOURS}"
-else
-    COOLING_HOURS="72"
-fi
+COOLING_HOURS="\${BLOCKER_COOLING_OFF_HOURS-72}"
 [[ "\${COOLING_HOURS}" =~ ^[0-9]+$ ]] || COOLING_HOURS=72
-if [[ -n "\${BLOCKER_PARTNER_SHA256+x}" ]]; then
-    PARTNER_HASH="\${BLOCKER_PARTNER_SHA256}"
-else
-    PARTNER_HASH=""
-fi
+PARTNER_HASH="\${BLOCKER_PARTNER_SHA256-}"
 
 require_locks() {
     if [[ -n "\${PARTNER_HASH}" ]]; then
@@ -1244,38 +1239,15 @@ CONF="/etc/blocker-adulte/blocker.conf"
 BASEDIR="/var/lib/blocker-adulte/baseline"
 LOCK_CONF="\${CONF}"
 [[ -r "\${BASEDIR}/blocker.conf" ]] && LOCK_CONF="\${BASEDIR}/blocker.conf"
-# Preserve explicit environment overrides across sourcing of the config file
-# (the config itself defines BLOCKER_COOLING_OFF_HOURS / BLOCKER_PARTNER_SHA256).
-_ENV_COOLING_SET=0
-_ENV_COOLING_VAL=""
-if [[ -n "\${BLOCKER_COOLING_OFF_HOURS+x}" ]]; then
-    _ENV_COOLING_SET=1
-    _ENV_COOLING_VAL="\${BLOCKER_COOLING_OFF_HOURS}"
-fi
-_ENV_PARTNER_SET=0
-_ENV_PARTNER_VAL=""
-if [[ -n "\${BLOCKER_PARTNER_SHA256+x}" ]]; then
-    _ENV_PARTNER_SET=1
-    _ENV_PARTNER_VAL="\${BLOCKER_PARTNER_SHA256}"
-fi
+# Lock settings are authoritative only from the protected baseline/config file.
+# Never honor BLOCKER_COOLING_OFF_HOURS / BLOCKER_PARTNER_SHA256 from the caller's environment.
+unset BLOCKER_COOLING_OFF_HOURS BLOCKER_PARTNER_SHA256
 # shellcheck source=/dev/null
 [[ -r "\${LOCK_CONF}" ]] && source "\${LOCK_CONF}"
 
-if [[ "\${_ENV_COOLING_SET}" -eq 1 ]]; then
-    COOLING_HOURS="\${_ENV_COOLING_VAL}"
-elif [[ -n "\${BLOCKER_COOLING_OFF_HOURS+x}" ]]; then
-    COOLING_HOURS="\${BLOCKER_COOLING_OFF_HOURS}"
-else
-    COOLING_HOURS="${config.coolingOffHours}"
-fi
+COOLING_HOURS="\${BLOCKER_COOLING_OFF_HOURS-${config.coolingOffHours}}"
 [[ "\${COOLING_HOURS}" =~ ^[0-9]+$ ]] || COOLING_HOURS=${Math.max(0, config.coolingOffHours)}
-if [[ "\${_ENV_PARTNER_SET}" -eq 1 ]]; then
-    PARTNER_HASH="\${_ENV_PARTNER_VAL}"
-elif [[ -n "\${BLOCKER_PARTNER_SHA256+x}" ]]; then
-    PARTNER_HASH="\${BLOCKER_PARTNER_SHA256}"
-else
-    PARTNER_HASH="${config.partnerPasswordHash}"
-fi
+PARTNER_HASH="\${BLOCKER_PARTNER_SHA256-${config.partnerPasswordHash}}"
 UNLOCK_FILE="/var/lib/blocker-adulte/unlock-request"
 RUNDIR="/run/blocker-adulte"
 OPTOUT="\${RUNDIR}/uninstall-in-progress"

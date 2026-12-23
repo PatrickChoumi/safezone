@@ -2532,18 +2532,61 @@ section('5. Evaluator & validator unit tests');
     assert(r4.status === 1 && r4.stderr.includes('Run phase 3 before phase 4'), 'uninstall blocks phase 4 before phase 3');
     const r1 = spawnSync('bash', [uf, '1'], { encoding: 'utf8' });
     assert(r1.status === 0 && r1.stdout.includes('Phase 1 token:'), 'uninstall honors explicitly cleared BLOCKER_PARTNER_SHA256="" and COOLING_OFF_HOURS="0"');
-    // Explicit env overrides must win over values sourced from baseline/blocker.conf
+    // Environment overrides MUST be ignored: baseline 72h + partner hash stay authoritative.
     const base3 = path.join(stateDir3, 'baseline');
     fs.mkdirSync(base3, { recursive: true });
     fs.writeFileSync(path.join(base3, 'blocker.conf'), `BLOCKER_COOLING_OFF_HOURS="72"\nBLOCKER_PARTNER_SHA256="${bakedHash}"\n`);
     fs.rmSync(path.join(runDir3, 'tokens'), { recursive: true, force: true });
+    fs.rmSync(path.join(stateDir3, 'unlock-request'), { force: true });
     const r1env = spawnSync('bash', [uf, '1'], {
+      input: 'wrong\n',
       env: { ...process.env, BLOCKER_COOLING_OFF_HOURS: '0', BLOCKER_PARTNER_SHA256: '' },
       encoding: 'utf8',
     });
     assert(
-      r1env.status === 0 && r1env.stdout.includes('Phase 1 token:'),
-      'uninstall env overrides take precedence over sourced baseline config'
+      r1env.status === 1 && r1env.stderr.includes('Invalid partner passphrase') && !r1env.stdout.includes('Phase 1 token'),
+      'uninstall ignores BLOCKER_COOLING_OFF_HOURS / BLOCKER_PARTNER_SHA256 from environment'
+    );
+  }
+
+  // Regression: blocker-edit also ignores environment lock overrides
+  {
+    const sboxEnv = path.join(tmp, 'edit-env-reg');
+    const stateEnv = path.join(sboxEnv, 'state');
+    const baseEnv = path.join(stateEnv, 'baseline');
+    const blEnv = path.join(stateEnv, 'blocklists');
+    const runEnv = path.join(sboxEnv, 'run');
+    fs.mkdirSync(baseEnv, { recursive: true });
+    fs.mkdirSync(blEnv, { recursive: true });
+    fs.mkdirSync(runEnv, { recursive: true });
+    const confEnv = path.join(sboxEnv, 'blocker.conf');
+    const hashEnv = crypto.createHash('sha256').update('env-secret').digest('hex');
+    const bodyEnv = `BLOCKER_COOLING_OFF_HOURS="24"\nBLOCKER_PARTNER_SHA256="${hashEnv}"\n`;
+    fs.writeFileSync(confEnv, bodyEnv);
+    fs.writeFileSync(path.join(baseEnv, 'blocker.conf'), bodyEnv);
+    fs.writeFileSync(path.join(blEnv, '50-perso.conf'), 'address=/example.org/#\n');
+    fs.writeFileSync(path.join(baseEnv, '50-perso.conf'), 'address=/example.org/#\n');
+    const ef = writeExec(
+      path.join(sboxEnv, 'edit.sh'),
+      bg
+        .buildBlockerEditScript(false)
+        .replace('[[ "$(id -u)" -eq 0 ]] || { echo "Run as root (sudo)." >&2; exit 1; }', '# bypass root')
+        .replaceAll('/etc/blocker-adulte/blocker.conf', confEnv)
+        .replaceAll('/var/lib/blocker-adulte', stateEnv)
+        .replaceAll('/run/blocker-adulte', runEnv)
+    );
+    const renv = spawnSync('bash', [ef, 'remove-domain', 'example.org'], {
+      input: 'env-secret\n',
+      env: { ...process.env, BLOCKER_COOLING_OFF_HOURS: '0', BLOCKER_PARTNER_SHA256: '' },
+      encoding: 'utf8',
+    });
+    assert(
+      renv.status === 1 && renv.stdout.includes('Edit cooling-off started (24h)') && renv.stdout.includes('started') === true,
+      'blocker-edit ignores BLOCKER_COOLING_OFF_HOURS / BLOCKER_PARTNER_SHA256 from environment'
+    );
+    assert(
+      fs.readFileSync(path.join(blEnv, '50-perso.conf'), 'utf8').includes('example.org'),
+      'blocker-edit did not remove domain under env override attempt'
     );
   }
 
@@ -2627,6 +2670,11 @@ if (exportVmDir) {
         ...rp.applyStrictnessProfile(rp.DEFAULT_CONFIG, prof),
         osFamily: fam,
         mkinitcpioHook: fam === 'arch' && prof === 'maximum',
+        // VM harness needs to exercise uninstall end-to-end without waiting 72h.
+        // Lock enforcement (delay + partner hash) is tested separately in sandbox tests
+        // where env overrides are proven to be ignored.
+        coolingOffHours: 0,
+        partnerPasswordHash: '',
       };
       writeExec(
         path.join(exportVmDir, `install-${fam}-${prof}.sh`),
@@ -2675,7 +2723,7 @@ if (exportVmDir) {
       assert(wf.includes(`{"family": "${fam}"`), `VM workflow matrix includes ${fam}`);
     }
     for (const marker of [
-      'BLOCKER_COOLING_OFF_HOURS=0',
+      'uninstall_all_phases',
       'vm-preflight-test.sh',
       'blocker-audit',
       'exit 42',

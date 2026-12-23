@@ -103,7 +103,7 @@ uninstall_all_phases() {
     fi
     local phase tok_out tok
     for phase in 1 2 3 4; do
-        tok_out="$(env BLOCKER_COOLING_OFF_HOURS=0 BLOCKER_PARTNER_SHA256="" bash "${uninst}" "${phase}" 2>&1)" || {
+        tok_out="$(bash "${uninst}" "${phase}" 2>&1)" || {
             echo "${tok_out}" >&2
             fail "${tag}: uninstall phase ${phase} token generation failed"
             return 1
@@ -115,7 +115,7 @@ uninstall_all_phases() {
             return 1
         fi
         local log_name="${tag//\//-}-uninstall-p${phase}.log"
-        if ! env BLOCKER_COOLING_OFF_HOURS=0 BLOCKER_PARTNER_SHA256="" bash "${uninst}" "${phase}" "${tok}" >"${LOG_DIR}/${log_name}" 2>&1; then
+        if ! bash "${uninst}" "${phase}" "${tok}" >"${LOG_DIR}/${log_name}" 2>&1; then
             cat "${LOG_DIR}/${log_name}" >&2
             fail "${tag}: uninstall phase ${phase} execution failed"
             return 1
