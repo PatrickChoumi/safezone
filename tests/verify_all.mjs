@@ -2426,6 +2426,10 @@ section('5. Evaluator & validator unit tests');
   assert(manualAtom.includes('rpm-ostree initramfs --disable') && !manualAtom.includes('rpm-ostree initramfs --enable'), 'manual atomic uninstall uses --disable');
   const debInst = bg.buildSelfContainedInstaller({ ...rp.DEFAULT_CONFIG, osFamily: 'debian' }, PERSONAL);
   assert(debInst.includes('DEBIAN_FRONTEND=noninteractive apt-get install'), 'debian installer sets DEBIAN_FRONTEND on apt-get install');
+  assert(
+    debInst.includes('Dpkg::Options::="--force-confdef"') && debInst.includes('Dpkg::Options::="--force-confold"'),
+    'debian installer forces non-interactive dpkg conffile handling'
+  );
   assert(!debInst.includes('cp -a "${TX_BACKUP}/." /'), 'rollback restores files individually without overwriting parent dir modes');
   assert(
     debInst.includes('sz_record_immutable_tree()') &&

@@ -1697,7 +1697,7 @@ export function buildSelfContainedInstaller(
 
   const installPkgCmd =
     config.osFamily === 'debian'
-      ? 'env DEBIAN_FRONTEND=noninteractive apt-get update && env DEBIAN_FRONTEND=noninteractive apt-get install -y dnsmasq-base nftables auditd bind9-dnsutils e2fsprogs curl'
+      ? 'env DEBIAN_FRONTEND=noninteractive apt-get update && env DEBIAN_FRONTEND=noninteractive apt-get install -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" dnsmasq-base nftables auditd bind9-dnsutils e2fsprogs curl </dev/null'
       : config.osFamily === 'rhel'
       ? 'dnf install -y dnsmasq nftables audit bind-utils e2fsprogs curl'
       : config.osFamily === 'atomic'
