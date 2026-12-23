@@ -114,8 +114,9 @@ uninstall_all_phases() {
             fail "${tag}: could not parse token for phase ${phase}"
             return 1
         fi
-        if ! env BLOCKER_COOLING_OFF_HOURS=0 BLOCKER_PARTNER_SHA256="" bash "${uninst}" "${phase}" "${tok}" >"${LOG_DIR}/${tag}-uninstall-p${phase}.log" 2>&1; then
-            cat "${LOG_DIR}/${tag}-uninstall-p${phase}.log" >&2
+        local log_name="${tag//\//-}-uninstall-p${phase}.log"
+        if ! env BLOCKER_COOLING_OFF_HOURS=0 BLOCKER_PARTNER_SHA256="" bash "${uninst}" "${phase}" "${tok}" >"${LOG_DIR}/${log_name}" 2>&1; then
+            cat "${LOG_DIR}/${log_name}" >&2
             fail "${tag}: uninstall phase ${phase} execution failed"
             return 1
         fi

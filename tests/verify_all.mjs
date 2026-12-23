@@ -2430,6 +2430,10 @@ section('5. Evaluator & validator unit tests');
     debInst.includes('Dpkg::Options::="--force-confdef"') && debInst.includes('Dpkg::Options::="--force-confold"'),
     'debian installer forces non-interactive dpkg conffile handling'
   );
+  assert(
+    gn.buildResolvedDropIn().includes('DNSSEC=no'),
+    'resolved drop-in disables DNSSEC validation so synthetic block answers are returned instead of SERVFAIL'
+  );
   const listUpdInst = bg.buildListUpdateScript(false);
   assert(
     listUpdInst.includes('@127.0.0.1 dns.google') && listUpdInst.includes('did not answer within 30s'),
