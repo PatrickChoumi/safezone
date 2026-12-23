@@ -2696,6 +2696,7 @@ if (exportVmDir) {
       'timeout-minutes: 90',
       'continue-on-error',
       '/dev/kvm',
+      'INPUT_PROFILE',
     ]) {
       assert(wf.includes(marker), `VM workflow includes ${marker}`);
     }

@@ -26,7 +26,7 @@ if [[ -z "${FAMILY}" ]]; then
     exit 1
 fi
 
-if [[ -n "${ONLY_PROFILE}" ]]; then
+if [[ -n "${ONLY_PROFILE}" && "${ONLY_PROFILE}" != "all" ]]; then
     PROFILES=("${ONLY_PROFILE}")
 else
     PROFILES=("standard" "strict" "maximum")

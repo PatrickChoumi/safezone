@@ -132,10 +132,15 @@ jobs:
 
       - name: Run VM test harness (${{ matrix.family }})
         env:
-          ONLY_PROFILE: ${{ inputs.profile == 'all' && '' || inputs.profile }}
+          INPUT_PROFILE: ${{ inputs.profile }}
           VM_SSH_TIMEOUT: "600"
         run: |
           chmod +x /tmp/sz-vm-installers/*.sh tests/vm/*.sh
+          if [[ -z "${INPUT_PROFILE}" || "${INPUT_PROFILE}" == "all" ]]; then
+            ONLY_PROFILE=""
+          else
+            ONLY_PROFILE="${INPUT_PROFILE}"
+          fi
           bash tests/vm/run-vm-test.sh "${{ matrix.family }}" /tmp/sz-vm-installers /tmp/sz-vm-logs "${ONLY_PROFILE}"
 
       - name: Upload VM serial & guest logs
