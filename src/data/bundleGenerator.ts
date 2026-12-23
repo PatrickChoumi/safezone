@@ -326,6 +326,21 @@ if systemctl is-active --quiet blocker-resolver.service 2>/dev/null; then
         systemctl restart blocker-resolver.service || true
         exit 1
     fi
+    # dnsmasq loads hundreds of thousands of rules after restart; wait until it
+    # actually answers so callers (installer audit, timers) never hit a cold socket.
+    if command -v dig >/dev/null 2>&1; then
+        ready=0
+        for _ in $(seq 1 30); do
+            if dig +short +time=1 +tries=1 @127.0.0.1 dns.google >/dev/null 2>&1; then
+                ready=1
+                break
+            fi
+            sleep 1
+        done
+        if [[ "\${ready}" -ne 1 ]]; then
+            echo "[list-update] WARN: blocker-resolver did not answer within 30s" >&2
+        fi
+    fi
 fi
 
 logger -t blocker-adulte "OK: list-update active (\${COUNT} unique rules)" 2>/dev/null || true
@@ -1229,16 +1244,34 @@ CONF="/etc/blocker-adulte/blocker.conf"
 BASEDIR="/var/lib/blocker-adulte/baseline"
 LOCK_CONF="\${CONF}"
 [[ -r "\${BASEDIR}/blocker.conf" ]] && LOCK_CONF="\${BASEDIR}/blocker.conf"
+# Preserve explicit environment overrides across sourcing of the config file
+# (the config itself defines BLOCKER_COOLING_OFF_HOURS / BLOCKER_PARTNER_SHA256).
+_ENV_COOLING_SET=0
+_ENV_COOLING_VAL=""
+if [[ -n "\${BLOCKER_COOLING_OFF_HOURS+x}" ]]; then
+    _ENV_COOLING_SET=1
+    _ENV_COOLING_VAL="\${BLOCKER_COOLING_OFF_HOURS}"
+fi
+_ENV_PARTNER_SET=0
+_ENV_PARTNER_VAL=""
+if [[ -n "\${BLOCKER_PARTNER_SHA256+x}" ]]; then
+    _ENV_PARTNER_SET=1
+    _ENV_PARTNER_VAL="\${BLOCKER_PARTNER_SHA256}"
+fi
 # shellcheck source=/dev/null
 [[ -r "\${LOCK_CONF}" ]] && source "\${LOCK_CONF}"
 
-if [[ -n "\${BLOCKER_COOLING_OFF_HOURS+x}" ]]; then
+if [[ "\${_ENV_COOLING_SET}" -eq 1 ]]; then
+    COOLING_HOURS="\${_ENV_COOLING_VAL}"
+elif [[ -n "\${BLOCKER_COOLING_OFF_HOURS+x}" ]]; then
     COOLING_HOURS="\${BLOCKER_COOLING_OFF_HOURS}"
 else
     COOLING_HOURS="${config.coolingOffHours}"
 fi
 [[ "\${COOLING_HOURS}" =~ ^[0-9]+$ ]] || COOLING_HOURS=${Math.max(0, config.coolingOffHours)}
-if [[ -n "\${BLOCKER_PARTNER_SHA256+x}" ]]; then
+if [[ "\${_ENV_PARTNER_SET}" -eq 1 ]]; then
+    PARTNER_HASH="\${_ENV_PARTNER_VAL}"
+elif [[ -n "\${BLOCKER_PARTNER_SHA256+x}" ]]; then
     PARTNER_HASH="\${BLOCKER_PARTNER_SHA256}"
 else
     PARTNER_HASH="${config.partnerPasswordHash}"

@@ -2430,6 +2430,11 @@ section('5. Evaluator & validator unit tests');
     debInst.includes('Dpkg::Options::="--force-confdef"') && debInst.includes('Dpkg::Options::="--force-confold"'),
     'debian installer forces non-interactive dpkg conffile handling'
   );
+  const listUpdInst = bg.buildListUpdateScript(false);
+  assert(
+    listUpdInst.includes('@127.0.0.1 dns.google') && listUpdInst.includes('did not answer within 30s'),
+    'list-update waits for blocker-resolver readiness after restart'
+  );
   assert(!debInst.includes('cp -a "${TX_BACKUP}/." /'), 'rollback restores files individually without overwriting parent dir modes');
   assert(
     debInst.includes('sz_record_immutable_tree()') &&
@@ -2523,6 +2528,19 @@ section('5. Evaluator & validator unit tests');
     assert(r4.status === 1 && r4.stderr.includes('Run phase 3 before phase 4'), 'uninstall blocks phase 4 before phase 3');
     const r1 = spawnSync('bash', [uf, '1'], { encoding: 'utf8' });
     assert(r1.status === 0 && r1.stdout.includes('Phase 1 token:'), 'uninstall honors explicitly cleared BLOCKER_PARTNER_SHA256="" and COOLING_OFF_HOURS="0"');
+    // Explicit env overrides must win over values sourced from baseline/blocker.conf
+    const base3 = path.join(stateDir3, 'baseline');
+    fs.mkdirSync(base3, { recursive: true });
+    fs.writeFileSync(path.join(base3, 'blocker.conf'), `BLOCKER_COOLING_OFF_HOURS="72"\nBLOCKER_PARTNER_SHA256="${bakedHash}"\n`);
+    fs.rmSync(path.join(runDir3, 'tokens'), { recursive: true, force: true });
+    const r1env = spawnSync('bash', [uf, '1'], {
+      env: { ...process.env, BLOCKER_COOLING_OFF_HOURS: '0', BLOCKER_PARTNER_SHA256: '' },
+      encoding: 'utf8',
+    });
+    assert(
+      r1env.status === 0 && r1env.stdout.includes('Phase 1 token:'),
+      'uninstall env overrides take precedence over sourced baseline config'
+    );
   }
 
   // Regression: blocker-apply-policies honors BLOCKER_BROWSERS

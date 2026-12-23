@@ -141,6 +141,19 @@ uninstall_all_phases() {
     fi
 }
 
+dump_diag() {
+    echo "--- resolver diagnostics ---" >&2
+    resolvectl status 2>&1 | sed -n '1,60p' >&2 || true
+    echo "--- resolved drop-in ---" >&2
+    cat /etc/systemd/resolved.conf.d/blocker-adulte.conf >&2 2>&1 || true
+    echo "--- listening :53 ---" >&2
+    ss -lntup 2>&1 | grep -E ':53 |dnsmasq|resolve' >&2 || true
+    echo "--- dig @127.0.0.53 ---" >&2
+    dig +time=2 +tries=1 @127.0.0.53 dns.google 2>&1 | sed -n '1,30p' >&2 || true
+    echo "--- resolved journal ---" >&2
+    journalctl -u systemd-resolved -n 30 --no-pager 2>&1 >&2 || true
+}
+
 check_rollback_injected() {
     local prof="$1"
     local inst="$2"
@@ -274,6 +287,7 @@ for prof in "${PROFILES[@]}"; do
             pass "${tag}: vm-preflight-test.sh --post passed"
         else
             cat "${LOG_DIR}/${FAMILY}-${prof}-preflight.log" >&2
+            dump_diag
             fail "${tag}: vm-preflight-test.sh --post failed"
         fi
     else
