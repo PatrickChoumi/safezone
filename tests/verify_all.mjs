@@ -1418,6 +1418,7 @@ echo '0.0.0.0'
       ['/usr/share/blocker-adulte', path.join(root, 'usr/share/blocker-adulte')],
       ['/usr/lib/dracut/modules.d', path.join(root, 'usr/lib/dracut/modules.d')],
       ['/usr/sbin/blocker-', path.join(root, 'usr/sbin/blocker-')],
+      ['/usr/sbin', path.join(root, 'usr/sbin')],
       ['/var/lib/blocker-adulte', path.join(root, 'var/lib/blocker-adulte')],
       ['/run/blocker-adulte-install.lock', path.join(root, 'run/blocker-adulte-install.lock')],
       ['/run/blocker-adulte', path.join(root, 'run/blocker-adulte')],
