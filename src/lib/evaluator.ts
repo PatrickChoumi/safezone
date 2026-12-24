@@ -327,8 +327,8 @@ export function evaluateHardeningAudit(
       severity: 'warning',
       titleFr: 'Aucun délai ni mot de passe tiers au retrait',
       titleEn: 'No cooling-off delay or partner lock configured',
-      detailFr: 'Sans délai (24–168 h) ni clé tierce SHA-256, les 4 phases peuvent être enchaînées en quelques minutes.',
-      detailEn: 'Without a delay (24–168 h) or SHA-256 partner key, all 4 phases can be run back-to-back.',
+      detailFr: 'Sans délai (24–168 h) ni mot de passe tiers PBKDF2-SHA256, les 4 phases peuvent être enchaînées en quelques minutes.',
+      detailEn: 'Without a delay (24–168 h) or PBKDF2-SHA256 partner passphrase, all 4 phases can be run back-to-back.',
     });
   }
 

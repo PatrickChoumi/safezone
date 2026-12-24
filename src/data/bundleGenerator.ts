@@ -572,7 +572,8 @@ if [[ ! -e "\${AUTH_FLAG}" && ! -e "\${UPGRADE_FLAG}" ]]; then
             logger -t blocker-adulte "REVERT: unauthorized change or deletion of \${CONF} detected; restoring baseline!"
             install -d -m 0755 /etc/blocker-adulte
             [[ -e "\${CONF}" ]] && command -v chattr >/dev/null 2>&1 && chattr -i "\${CONF}" 2>/dev/null || true
-            if install -m 0644 "\${BASEDIR}/blocker.conf" "\${CONF}"; then
+            if install -m 0600 "\${BASEDIR}/blocker.conf" "\${CONF}"; then
+                chown root:root "\${CONF}" 2>/dev/null || true
                 refresh_baseline_hash "\${CONF}" "\${BASEDIR}/blocker.conf.sha256" || logger -t blocker-adulte "WARN: failed to refresh blocker.conf.sha256" 2>/dev/null || true
             else
                 logger -t blocker-adulte "ERROR: failed to restore \${CONF} from baseline" 2>/dev/null || true
@@ -696,7 +697,7 @@ export function buildBlockerEditScript(isAtomic = false): string {
   return `#!/usr/bin/env bash
 # ${sbinDir}/blocker-edit — Asymmetric delay-enforced rule editor (Plucky model)
 #   Tightening (add-domain) is INSTANT.
-#   Weakening (remove-domain / commit-config) requires partner SHA-256 + cooling-off timer.
+#   Weakening (remove-domain / commit-config) requires partner PBKDF2-SHA256 + cooling-off timer.
 set -euo pipefail
 
 [[ "$(id -u)" -eq 0 ]] || { echo "Run as root (sudo)." >&2; exit 1; }
@@ -722,15 +723,43 @@ AUTH_FLAG="/run/blocker-adulte/config-edit-authorized"
 LOCK_CONF="\${CONF}"
 [[ -r "\${BASEDIR}/blocker.conf" ]] && LOCK_CONF="\${BASEDIR}/blocker.conf"
 # Lock settings are authoritative only from the protected baseline/config file.
-# Never honor BLOCKER_COOLING_OFF_HOURS / BLOCKER_PARTNER_SHA256 from the caller's environment.
-unset BLOCKER_COOLING_OFF_HOURS BLOCKER_PARTNER_SHA256
+# Never honor BLOCKER_COOLING_OFF_HOURS / BLOCKER_PARTNER_HASH from the caller's environment.
+unset BLOCKER_COOLING_OFF_HOURS BLOCKER_PARTNER_HASH BLOCKER_PARTNER_SHA256
 # shellcheck source=/dev/null
 [[ -r "\${LOCK_CONF}" ]] && source "\${LOCK_CONF}"
 
 COOLING_HOURS="\${BLOCKER_COOLING_OFF_HOURS-72}"
 [[ "\${COOLING_HOURS}" =~ ^[0-9]+$ ]] || COOLING_HOURS=72
-PARTNER_HASH="\${BLOCKER_PARTNER_SHA256-}"
+PARTNER_HASH="\${BLOCKER_PARTNER_HASH-\${BLOCKER_PARTNER_SHA256-}}"
 trap 'rm -f "\${AUTH_FLAG}" 2>/dev/null || true' EXIT
+
+verify_partner_passphrase() {
+    local input="$1" stored="$2" normalized pass_hex actual="" iter salt expected
+    normalized="$(printf '%s' "\${input}" | tr -d '\\r\\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+    if [[ ! "\${stored}" =~ ^pbkdf2-sha256:([0-9]+):([0-9a-f]{32}):([0-9a-f]{64})$ ]]; then
+        echo "ERROR: Unsupported partner hash format (salted PBKDF2-SHA256 required; regenerate the passphrase lock)." >&2
+        return 1
+    fi
+    iter="\${BASH_REMATCH[1]}"
+    salt="\${BASH_REMATCH[2]}"
+    expected="\${BASH_REMATCH[3]}"
+    if (( iter < 100000 || iter > 5000000 )); then
+        echo "ERROR: Partner hash iteration count out of range (100000-5000000)." >&2
+        return 1
+    fi
+    pass_hex="$(printf '%s' "\${normalized}" | od -An -tx1 | tr -d ' \\n')"
+    if command -v openssl >/dev/null 2>&1; then
+        actual="$(openssl kdf -keylen 32 -kdfopt digest:SHA256 -kdfopt "hexpass:\${pass_hex}" -kdfopt "hexsalt:\${salt}" -kdfopt "iter:\${iter}" PBKDF2 2>/dev/null | tr -d ':\\n' | tr 'A-F' 'a-f' || true)"
+    fi
+    if [[ ! "\${actual}" =~ ^[0-9a-f]{64}$ ]] && command -v python3 >/dev/null 2>&1; then
+        actual="$(python3 -c 'import hashlib,sys; print(hashlib.pbkdf2_hmac("sha256", bytes.fromhex(sys.argv[1]), bytes.fromhex(sys.argv[2]), int(sys.argv[3]), 32).hex())' "\${pass_hex}" "\${salt}" "\${iter}" 2>/dev/null || true)"
+    fi
+    if [[ ! "\${actual}" =~ ^[0-9a-f]{64}$ ]]; then
+        echo "ERROR: Neither openssl kdf nor python3 available to verify the partner passphrase." >&2
+        return 1
+    fi
+    [[ "\${actual}" == "\${expected}" ]]
+}
 
 unlock_field() {
     local key="$1" file="$2"
@@ -765,8 +794,7 @@ require_locks() {
     local op="\${1:-}" target="\${2:-}" extra="\${3:-}"
     if [[ -n "\${PARTNER_HASH}" ]]; then
         read -rsp "Partner passphrase required: " pw; echo
-        actual="$(printf '%s' "\${pw}" | sha256sum | awk '{print $1}')"
-        if [[ "\${actual}" != "\${PARTNER_HASH}" ]]; then
+        if ! verify_partner_passphrase "\${pw}" "\${PARTNER_HASH}"; then
             echo "ERROR: Invalid partner passphrase." >&2
             exit 1
         fi
@@ -975,14 +1003,15 @@ case "\${cmd}" in
         if command -v chattr >/dev/null 2>&1 && [[ -e "\${CONF}" ]]; then
             chattr -i "\${CONF}" 2>/dev/null || true
         fi
-        if ! install -m 0644 "\${PENDING_CONF}" "\${CONF}"; then
+        if ! install -m 0600 "\${PENDING_CONF}" "\${CONF}"; then
             echo "ERROR: failed to install new blocker.conf; baseline unchanged." >&2
             rm -f "\${backup_conf}" "\${AUTH_FLAG}"
             exit 1
         fi
+        chown root:root "\${CONF}" 2>/dev/null || true
         if ! refresh_all_baseline; then
             if [[ -s "\${backup_conf}" ]]; then
-                install -m 0644 "\${backup_conf}" "\${CONF}" 2>/dev/null || true
+                install -m 0600 "\${backup_conf}" "\${CONF}" 2>/dev/null || true
                 refresh_all_baseline >/dev/null 2>&1 || true
             fi
             rm -f "\${backup_conf}" "\${AUTH_FLAG}"
@@ -1323,6 +1352,12 @@ check_baseline() {
 check_baseline "blocker.conf" "/var/lib/blocker-adulte/baseline/blocker.conf" "\${CONF}" "/var/lib/blocker-adulte/baseline/blocker.conf.sha256"
 PERSO_FILE="/var/lib/blocker-adulte/blocklists/50-perso.conf"
 check_baseline "50-perso.conf" "/var/lib/blocker-adulte/baseline/50-perso.conf" "\${PERSO_FILE}" "/var/lib/blocker-adulte/baseline/50-perso.conf.sha256"
+CONF_PERM="$(stat -c '%a %u' "\${CONF}" 2>/dev/null || true)"
+if [[ "\${CONF_PERM}" == "600 0" ]]; then
+    ok "blocker.conf permissions are root-only (0600 root)"
+else
+    fail "blocker.conf permissions are '\${CONF_PERM:-missing}' (expected 600 root; partner hash must not be world-readable)"
+fi
 
 # 1. Watchdogs & core systemd units
 for u in blocker-resolver.service blocker-guard.service blocker-selfheal.timer blocker-list-update.timer blocker-policies.path; do
@@ -1609,7 +1644,7 @@ export function buildHardenedUninstallScript(config: BlockerConfig): string {
       ? '# On atomic OS, leave initramfs rebuild manual (rpm-ostree initramfs --disable if enabled)'
       : `${profile.initramfsRebuild} 2>/dev/null || true`;
   return `#!/usr/bin/env bash
-# ${sbinDir}/blocker-uninstall — hardened 4-phase uninstall with cooling-off & SHA-256 partner lock
+# ${sbinDir}/blocker-uninstall — hardened 4-phase uninstall with cooling-off & PBKDF2-SHA256 partner lock
 set -euo pipefail
 
 [[ "$(id -u)" -eq 0 ]] || { echo "Run as root (sudo)." >&2; exit 1; }
@@ -1618,14 +1653,14 @@ BASEDIR="/var/lib/blocker-adulte/baseline"
 LOCK_CONF="\${CONF}"
 [[ -r "\${BASEDIR}/blocker.conf" ]] && LOCK_CONF="\${BASEDIR}/blocker.conf"
 # Lock settings are authoritative only from the protected baseline/config file.
-# Never honor BLOCKER_COOLING_OFF_HOURS / BLOCKER_PARTNER_SHA256 from the caller's environment.
-unset BLOCKER_COOLING_OFF_HOURS BLOCKER_PARTNER_SHA256
+# Never honor BLOCKER_COOLING_OFF_HOURS / BLOCKER_PARTNER_HASH from the caller's environment.
+unset BLOCKER_COOLING_OFF_HOURS BLOCKER_PARTNER_HASH BLOCKER_PARTNER_SHA256
 # shellcheck source=/dev/null
 [[ -r "\${LOCK_CONF}" ]] && source "\${LOCK_CONF}"
 
 COOLING_HOURS="\${BLOCKER_COOLING_OFF_HOURS-${config.coolingOffHours}}"
 [[ "\${COOLING_HOURS}" =~ ^[0-9]+$ ]] || COOLING_HOURS=${Math.max(0, config.coolingOffHours)}
-PARTNER_HASH="\${BLOCKER_PARTNER_SHA256-${config.partnerPasswordHash}}"
+PARTNER_HASH="\${BLOCKER_PARTNER_HASH-\${BLOCKER_PARTNER_SHA256-${config.partnerPasswordHash}}}"
 UNLOCK_FILE="/var/lib/blocker-adulte/unlock-request"
 RUNDIR="/run/blocker-adulte"
 OPTOUT="\${RUNDIR}/uninstall-in-progress"
@@ -1661,11 +1696,38 @@ write_unlock_request() {
     mv -f "\${tmp}" "\${UNLOCK_FILE}"
 }
 
+verify_partner_passphrase() {
+    local input="$1" stored="$2" normalized pass_hex actual="" iter salt expected
+    normalized="$(printf '%s' "\${input}" | tr -d '\\r\\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+    if [[ ! "\${stored}" =~ ^pbkdf2-sha256:([0-9]+):([0-9a-f]{32}):([0-9a-f]{64})$ ]]; then
+        echo "ERROR: Unsupported partner hash format (salted PBKDF2-SHA256 required; regenerate the passphrase lock)." >&2
+        return 1
+    fi
+    iter="\${BASH_REMATCH[1]}"
+    salt="\${BASH_REMATCH[2]}"
+    expected="\${BASH_REMATCH[3]}"
+    if (( iter < 100000 || iter > 5000000 )); then
+        echo "ERROR: Partner hash iteration count out of range (100000-5000000)." >&2
+        return 1
+    fi
+    pass_hex="$(printf '%s' "\${normalized}" | od -An -tx1 | tr -d ' \\n')"
+    if command -v openssl >/dev/null 2>&1; then
+        actual="$(openssl kdf -keylen 32 -kdfopt digest:SHA256 -kdfopt "hexpass:\${pass_hex}" -kdfopt "hexsalt:\${salt}" -kdfopt "iter:\${iter}" PBKDF2 2>/dev/null | tr -d ':\\n' | tr 'A-F' 'a-f' || true)"
+    fi
+    if [[ ! "\${actual}" =~ ^[0-9a-f]{64}$ ]] && command -v python3 >/dev/null 2>&1; then
+        actual="$(python3 -c 'import hashlib,sys; print(hashlib.pbkdf2_hmac("sha256", bytes.fromhex(sys.argv[1]), bytes.fromhex(sys.argv[2]), int(sys.argv[3]), 32).hex())' "\${pass_hex}" "\${salt}" "\${iter}" 2>/dev/null || true)"
+    fi
+    if [[ ! "\${actual}" =~ ^[0-9a-f]{64}$ ]]; then
+        echo "ERROR: Neither openssl kdf nor python3 available to verify the partner passphrase." >&2
+        return 1
+    fi
+    [[ "\${actual}" == "\${expected}" ]]
+}
+
 check_locks() {
     if [[ -n "\${PARTNER_HASH}" ]]; then
         read -rsp "Partner passphrase required: " pw; echo
-        actual="$(printf '%s' "\${pw}" | sha256sum | awk '{print $1}')"
-        if [[ "\${actual}" != "\${PARTNER_HASH}" ]]; then
+        if ! verify_partner_passphrase "\${pw}" "\${PARTNER_HASH}"; then
             echo "ERROR: Invalid partner passphrase." >&2
             exit 1
         fi
@@ -2190,12 +2252,12 @@ export function buildSelfContainedInstaller(
 
   const installPkgCmd =
     config.osFamily === 'debian'
-      ? 'env DEBIAN_FRONTEND=noninteractive apt-get update && env DEBIAN_FRONTEND=noninteractive apt-get install -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" dnsmasq-base nftables auditd bind9-dnsutils e2fsprogs curl </dev/null'
+      ? 'env DEBIAN_FRONTEND=noninteractive apt-get update && env DEBIAN_FRONTEND=noninteractive apt-get install -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" dnsmasq-base nftables auditd bind9-dnsutils e2fsprogs curl openssl </dev/null'
       : config.osFamily === 'rhel'
-      ? 'dnf install -y dnsmasq nftables audit bind-utils e2fsprogs curl'
+      ? 'dnf install -y dnsmasq nftables audit bind-utils e2fsprogs curl openssl'
       : config.osFamily === 'atomic'
       ? `MISSING_PKGS=""
-for pair in "dnsmasq:dnsmasq" "nft:nftables" "dig:bind-utils" "curl:curl" "chattr:e2fsprogs" "auditctl:audit"; do
+for pair in "dnsmasq:dnsmasq" "nft:nftables" "dig:bind-utils" "curl:curl" "chattr:e2fsprogs" "auditctl:audit" "openssl:openssl"; do
     cmd="\${pair%%:*}"; pkg="\${pair#*:}"
     command -v "\${cmd}" >/dev/null 2>&1 || MISSING_PKGS="\${MISSING_PKGS} \${pkg}"
 done
@@ -2209,10 +2271,10 @@ if [[ -n "\${MISSING_PKGS// /}" ]]; then
     exit 0
 fi`
       : config.osFamily === 'arch'
-      ? 'pacman -Sy --noconfirm && pacman -S --needed --noconfirm dnsmasq nftables audit bind e2fsprogs curl'
+      ? 'pacman -Sy --noconfirm && pacman -S --needed --noconfirm dnsmasq nftables audit bind e2fsprogs curl openssl'
       : config.osFamily === 'suse'
-      ? 'zypper --non-interactive install dnsmasq nftables audit bind-utils e2fsprogs curl'
-      : 'apk add dnsmasq nftables audit bind-tools e2fsprogs curl';
+      ? 'zypper --non-interactive install dnsmasq nftables audit bind-utils e2fsprogs curl openssl'
+      : 'apk add dnsmasq nftables audit bind-tools e2fsprogs curl openssl';
 
   return `#!/usr/bin/env bash
 # ============================================================================
@@ -2708,7 +2770,10 @@ fi
 cat <<'__SZ_EOF__' > /etc/blocker-adulte/blocker.conf
 ${blockerConf}
 __SZ_EOF__
+chmod 0600 /etc/blocker-adulte/blocker.conf
+chown root:root /etc/blocker-adulte/blocker.conf 2>/dev/null || true
 cp -a /etc/blocker-adulte/blocker.conf /var/lib/blocker-adulte/baseline/blocker.conf
+chmod 0600 /var/lib/blocker-adulte/baseline/blocker.conf
 sha256sum /etc/blocker-adulte/blocker.conf > /var/lib/blocker-adulte/baseline/blocker.conf.sha256
 
 cat <<'__SZ_EOF__' > /var/lib/blocker-adulte/blocklists/01-upstream.conf

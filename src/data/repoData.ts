@@ -737,6 +737,110 @@ export async function sha256Hex(text: string): Promise<string> {
     .join('');
 }
 
+// 4.5: partner passphrase hardening — slow salted PBKDF2-SHA256 (never plaintext).
+export const PARTNER_MIN_PASSPHRASE_LENGTH = 12;
+export const PARTNER_PBKDF2_ITERATIONS = 600000;
+export const PARTNER_PBKDF2_MIN_ITERATIONS = 100000;
+export const PARTNER_PBKDF2_MAX_ITERATIONS = 5000000;
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+// Same normalization as the generated Bash scripts: trim leading/trailing whitespace.
+export function normalizePartnerPassphrase(input: string): string {
+  return input.trim();
+}
+
+export function isValidPartnerPasswordHash(stored: string): boolean {
+  return /^pbkdf2-sha256:\d+:[0-9a-f]{32}:[0-9a-f]{64}$/.test(stored.trim());
+}
+
+async function derivePbkdf2Sha256(
+  passphrase: string,
+  salt: Uint8Array,
+  iterations: number
+): Promise<Uint8Array> {
+  if (typeof crypto === 'undefined' || !crypto.subtle) {
+    throw new Error('PBKDF2-SHA256 requires a secure context (HTTPS or localhost).');
+  }
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(passphrase),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' },
+    key,
+    256
+  );
+  return new Uint8Array(bits);
+}
+
+export async function derivePartnerPasswordHash(
+  passphrase: string,
+  iterations = PARTNER_PBKDF2_ITERATIONS
+): Promise<string> {
+  const normalized = normalizePartnerPassphrase(passphrase);
+  if (normalized.length < PARTNER_MIN_PASSPHRASE_LENGTH) {
+    throw new Error(`Partner passphrase must be at least ${PARTNER_MIN_PASSPHRASE_LENGTH} characters.`);
+  }
+  if (normalized.length > 1024) {
+    throw new Error('Partner passphrase is too long (max 1024 characters).');
+  }
+  if (
+    !Number.isInteger(iterations) ||
+    iterations < PARTNER_PBKDF2_MIN_ITERATIONS ||
+    iterations > PARTNER_PBKDF2_MAX_ITERATIONS
+  ) {
+    throw new Error('Invalid PBKDF2 iteration count.');
+  }
+  if (typeof crypto === 'undefined' || !crypto.getRandomValues) {
+    throw new Error('Secure random generator unavailable (HTTPS or localhost required).');
+  }
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const derived = await derivePbkdf2Sha256(normalized, salt, iterations);
+  return `pbkdf2-sha256:${iterations}:${bytesToHex(salt)}:${bytesToHex(derived)}`;
+}
+
+export async function verifyPartnerPassphrase(
+  passphrase: string,
+  stored: string
+): Promise<boolean> {
+  const match = /^pbkdf2-sha256:(\d+):([0-9a-f]{32}):([0-9a-f]{64})$/.exec(stored.trim());
+  if (!match) return false;
+  const iterations = Number(match[1]);
+  if (
+    !Number.isInteger(iterations) ||
+    iterations < PARTNER_PBKDF2_MIN_ITERATIONS ||
+    iterations > PARTNER_PBKDF2_MAX_ITERATIONS
+  ) {
+    return false;
+  }
+  const normalized = normalizePartnerPassphrase(passphrase);
+  if (normalized.length === 0 || normalized.length > 1024) return false;
+  const derived = await derivePbkdf2Sha256(normalized, hexToBytes(match[2]), iterations);
+  const actual = bytesToHex(derived);
+  const expected = match[3];
+  let diff = actual.length ^ expected.length;
+  for (let i = 0; i < Math.min(actual.length, expected.length); i++) {
+    diff |= actual.charCodeAt(i) ^ expected.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
 export function downloadTextFile(filename: string, content: string, mime = 'text/plain;charset=utf-8'): void {
   const blob = new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);

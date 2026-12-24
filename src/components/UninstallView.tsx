@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { CheckCircle2, Clock, Lock, RotateCcw, ShieldOff, Terminal } from 'lucide-react';
 import type { BlockerConfig, Lang, UninstallState } from '../types';
-import { m, sha256Hex } from '../data/repoData';
+import { m, verifyPartnerPassphrase } from '../data/repoData';
 import { buildManualUninstallProcedure } from '../data/generators';
 import { CopyButton } from './CopyButton';
 
@@ -50,22 +50,22 @@ export function UninstallView({
   const handleCheckPartner = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const digest = await sha256Hex(partnerAttempt);
-      if (digest === config.partnerPasswordHash) {
+      const valid = await verifyPartnerPassphrase(partnerAttempt, config.partnerPasswordHash);
+      if (valid) {
         setPartnerError('');
         setPartnerAttempt('');
         onVerifyPartner();
       } else {
         setPartnerError(
-          m(lang, 'Phrase tierce invalide (SHA-256 différent).', 'Invalid partner passphrase (SHA-256 mismatch).')
+          m(lang, 'Phrase tierce invalide (PBKDF2-SHA256 différent).', 'Invalid partner passphrase (PBKDF2-SHA256 mismatch).')
         );
       }
     } catch {
       setPartnerError(
         m(
           lang,
-          'SHA-256 indisponible hors HTTPS/localhost.',
-          'SHA-256 requires HTTPS or localhost.'
+          'PBKDF2-SHA256 indisponible hors HTTPS/localhost.',
+          'PBKDF2-SHA256 requires HTTPS or localhost.'
         )
       );
     }
@@ -144,8 +144,8 @@ export function UninstallView({
           <p className="mt-1 text-xs text-slate-500">
             {m(
               lang,
-              'Vérifie le mot de passe tiers (SHA-256), le délai de réflexion puis les 4 jetons aléatoires à 6 caractères.',
-              'Enforces partner passphrase (SHA-256), cooling-off delay, then 4 sequential random 6-character tokens.'
+              'Vérifie le mot de passe tiers (PBKDF2-SHA256 salé, dérivation lente), le délai de réflexion puis les 4 jetons aléatoires à 6 caractères.',
+              'Enforces partner passphrase (salted slow PBKDF2-SHA256), cooling-off delay, then 4 sequential random 6-character tokens.'
             )}
           </p>
           <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-600">
@@ -159,7 +159,7 @@ export function UninstallView({
             <span className="text-slate-300">·</span>
             <span>
               {config.partnerPasswordHash
-                ? m(lang, 'Clé tierce SHA-256 active', 'SHA-256 partner lock active')
+                ? m(lang, 'Verrou tiers PBKDF2-SHA256 actif', 'PBKDF2-SHA256 partner lock active')
                 : m(lang, 'Pas de clé tierce', 'No partner lock')}
             </span>
           </div>
@@ -198,7 +198,7 @@ export function UninstallView({
             <section className="rounded-lg border border-slate-200 bg-white p-5">
               <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
                 <Lock className="h-4 w-4 text-slate-700" />
-                <span>{m(lang, '1. Phrase tierce SHA-256', '1. SHA-256 partner passphrase')}</span>
+                <span>{m(lang, '1. Phrase tierce PBKDF2-SHA256', '1. PBKDF2-SHA256 partner passphrase')}</span>
               </div>
               {uninstall.partnerVerified ? (
                 <p className="mt-2 text-xs font-medium text-emerald-700">

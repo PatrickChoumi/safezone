@@ -3,12 +3,16 @@ import { Lock } from 'lucide-react';
 import type { BlockerConfig, Lang, OsFamily, StrictnessProfile } from '../types';
 import {
   OS_PROFILES,
+  PARTNER_MIN_PASSPHRASE_LENGTH,
+  PARTNER_PBKDF2_ITERATIONS,
   SAFESEARCH_ENTRIES,
   UPSTREAM_PRESETS,
   applyStrictnessProfile,
+  derivePartnerPasswordHash,
   isValidIpAddress,
+  isValidPartnerPasswordHash,
   m,
-  sha256Hex,
+  normalizePartnerPassphrase,
 } from '../data/repoData';
 import {
   buildBlockerConf,
@@ -45,29 +49,33 @@ export function ConfigView({ lang, config, onChange }: ConfigViewProps) {
 
   const handleSetPartnerPassphrase = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (partnerPw.trim().length < 8) {
+    if (normalizePartnerPassphrase(partnerPw).length < PARTNER_MIN_PASSPHRASE_LENGTH) {
       setHashFeedback(
-        m(lang, 'Minimum 8 caractères requis.', 'Minimum 8 characters required.')
+        m(
+          lang,
+          `Minimum ${PARTNER_MIN_PASSPHRASE_LENGTH} caractères requis (espaces de début/fin ignorés).`,
+          `Minimum ${PARTNER_MIN_PASSPHRASE_LENGTH} characters required (leading/trailing spaces ignored).`
+        )
       );
       return;
     }
     try {
-      const digest = await sha256Hex(partnerPw);
+      const digest = await derivePartnerPasswordHash(partnerPw);
       update({ partnerPasswordHash: digest });
       setPartnerPw('');
       setHashFeedback(
         m(
           lang,
-          'Empreinte SHA-256 enregistrée (le mot de passe en clair n’est jamais stocké).',
-          'SHA-256 digest saved (plaintext passphrase is never stored).'
+          `Empreinte PBKDF2-SHA256 (${PARTNER_PBKDF2_ITERATIONS.toLocaleString('fr-FR')} itérations, sel aléatoire) enregistrée ; la phrase en clair n’est jamais stockée.`,
+          `PBKDF2-SHA256 digest (${PARTNER_PBKDF2_ITERATIONS.toLocaleString('en-US')} iterations, random salt) saved; plaintext passphrase is never stored.`
         )
       );
     } catch {
       setHashFeedback(
         m(
           lang,
-          'SHA-256 indisponible hors HTTPS/localhost. Ouvrez la console via localhost ou HTTPS.',
-          'SHA-256 requires HTTPS or localhost. Open the console over localhost or HTTPS.'
+          'PBKDF2-SHA256 indisponible hors HTTPS/localhost. Ouvrez la console via localhost ou HTTPS.',
+          'PBKDF2-SHA256 requires HTTPS or localhost. Open the console over localhost or HTTPS.'
         )
       );
     }
@@ -330,7 +338,7 @@ export function ConfigView({ lang, config, onChange }: ConfigViewProps) {
             </div>
           </section>
 
-          {/* Anti-impulse lock: cooling-off + SHA-256 partner passphrase */}
+          {/* Anti-impulse lock: cooling-off + salted PBKDF2-SHA256 partner passphrase */}
           <section className="rounded-lg border border-slate-200 bg-white p-5">
             <div className="flex items-center gap-2">
               <Lock className="h-4 w-4 text-slate-700" />
@@ -368,13 +376,17 @@ export function ConfigView({ lang, config, onChange }: ConfigViewProps) {
 
             <div className="mt-4">
               <div className="text-sm font-medium text-slate-900">
-                {m(lang, 'Mot de passe tiers (empreinte SHA-256 uniquement)', 'Partner passphrase (SHA-256 digest only)')}
+                {m(
+                  lang,
+                  'Mot de passe tiers (dérivation lente salée PBKDF2-SHA256)',
+                  'Partner passphrase (slow salted PBKDF2-SHA256 derivation)'
+                )}
               </div>
               <p className="mt-0.5 text-xs text-slate-500">
                 {m(
                   lang,
-                  'Haché localement dans votre navigateur. Confiez la phrase à une personne de confiance.',
-                  'Hashed locally in your browser. Give the passphrase to a trusted person.'
+                  `Dérivé localement dans votre navigateur (${PARTNER_PBKDF2_ITERATIONS.toLocaleString('fr-FR')} itérations, sel aléatoire, min. ${PARTNER_MIN_PASSPHRASE_LENGTH} caractères). blocker.conf est écrit en 0600 root. Confiez la phrase à une personne de confiance.`,
+                  `Derived locally in your browser (${PARTNER_PBKDF2_ITERATIONS.toLocaleString('en-US')} iterations, random salt, min ${PARTNER_MIN_PASSPHRASE_LENGTH} chars). blocker.conf is written root-only 0600. Give the passphrase to a trusted person.`
                 )}
               </p>
 
@@ -382,15 +394,16 @@ export function ConfigView({ lang, config, onChange }: ConfigViewProps) {
                 <input
                   type="password"
                   value={partnerPw}
+                  maxLength={256}
                   onChange={(e) => setPartnerPw(e.target.value)}
-                  placeholder={m(lang, 'Phrase secrète (min. 8 car.)', 'Passphrase (min 8 chars)')}
+                  placeholder={m(lang, `Phrase secrète (min. ${PARTNER_MIN_PASSPHRASE_LENGTH} car.)`, `Passphrase (min ${PARTNER_MIN_PASSPHRASE_LENGTH} chars)`)}
                   className="flex-1 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
                 />
                 <button
                   type="submit"
                   className="rounded-md bg-slate-900 px-3 py-2 text-xs font-medium text-white hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  {m(lang, 'Générer SHA-256', 'Set SHA-256 lock')}
+                  {m(lang, 'Définir le verrou', 'Set PBKDF2 lock')}
                 </button>
                 {config.partnerPasswordHash && (
                   <button
@@ -405,9 +418,18 @@ export function ConfigView({ lang, config, onChange }: ConfigViewProps) {
                   </button>
                 )}
               </form>
-              {config.partnerPasswordHash && (
-                <div className="mt-2 truncate font-mono text-[11px] text-emerald-700">
-                  SHA-256: {config.partnerPasswordHash}
+              {config.partnerPasswordHash && isValidPartnerPasswordHash(config.partnerPasswordHash) && (
+                <div className="mt-2 break-all font-mono text-[11px] text-emerald-700">
+                  PBKDF2-SHA256: {config.partnerPasswordHash}
+                </div>
+              )}
+              {config.partnerPasswordHash && !isValidPartnerPasswordHash(config.partnerPasswordHash) && (
+                <div className="mt-2 break-all font-mono text-[11px] text-amber-700">
+                  {m(
+                    lang,
+                    'Ancien format SHA-256 non salé détecté : effacez-le puis définissez une nouvelle phrase (min. 12 caractères).',
+                    'Legacy unsalted SHA-256 format detected: clear it and set a new passphrase (min 12 chars).'
+                  )}
                 </div>
               )}
               {hashFeedback && <p className="mt-1.5 text-xs text-slate-600">{hashFeedback}</p>}

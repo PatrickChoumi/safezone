@@ -111,6 +111,24 @@ function writeExec(filePath, content) {
   return filePath;
 }
 
+// 4.5: salted PBKDF2-SHA256 partner hash helper (minimum allowed iterations = 100000).
+function makePartnerHash(passphrase, iterations = 100000, saltHex = '00112233445566778899aabbccddeeff') {
+  const derived = crypto
+    .pbkdf2Sync(passphrase, Buffer.from(saltHex, 'hex'), iterations, 32, 'sha256')
+    .toString('hex');
+  return `pbkdf2-sha256:${iterations}:${saltHex}:${derived}`;
+}
+
+function writeMockStat(mockBin, value = '600 0') {
+  writeExec(
+    path.join(mockBin, 'stat'),
+    `#!/usr/bin/env bash
+if [[ "$1" == "-c" && "$2" == "%a %u" ]]; then echo "${value}"; exit 0; fi
+exec /usr/bin/stat "$@"
+`
+  );
+}
+
 function currentBootId() {
   try {
     return fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim() || 'unknown';
@@ -820,7 +838,7 @@ esac
 {
   const sbox = path.join(tmp, 'uninst-sbox');
   fs.mkdirSync(sbox, { recursive: true });
-  const hash = crypto.createHash('sha256').update('partner-secret-42').digest('hex');
+  const hash = makePartnerHash('partner-secret-42');
   const cfg = { ...rp.DEFAULT_CONFIG, osFamily: 'atomic', coolingOffHours: 24, partnerPasswordHash: hash };
   const patched = bg
     .buildHardenedUninstallScript(cfg)
@@ -860,8 +878,8 @@ esac
   // Baseline-authoritative lock check + non-numeric unlock timestamp reset in blocker-uninstall
   const unBase = path.join(sbox, 'state', 'baseline');
   fs.mkdirSync(unBase, { recursive: true });
-  fs.writeFileSync(path.join(unBase, 'blocker.conf'), `BLOCKER_COOLING_OFF_HOURS="24"\nBLOCKER_PARTNER_SHA256="${hash}"\n`);
-  fs.writeFileSync(path.join(sbox, 'blocker.conf'), 'BLOCKER_COOLING_OFF_HOURS="0"\nBLOCKER_PARTNER_SHA256=""\n');
+  fs.writeFileSync(path.join(unBase, 'blocker.conf'), `BLOCKER_COOLING_OFF_HOURS="24"\nBLOCKER_PARTNER_HASH="${hash}"\n`);
+  fs.writeFileSync(path.join(sbox, 'blocker.conf'), 'BLOCKER_COOLING_OFF_HOURS="0"\nBLOCKER_PARTNER_HASH=""\n');
   const rTamperPw = spawnSync('bash', [f, '1'], { input: 'wrong\n', encoding: 'utf8' });
   assert(rTamperPw.status === 1 && rTamperPw.stderr.includes('Invalid partner passphrase'), 'uninstall reads partner hash from baseline even when blocker.conf tampered');
   fs.writeFileSync(path.join(sbox, 'state', 'unlock-request'), 'not-a-timestamp');
@@ -905,6 +923,74 @@ esac
   );
 }
 
+// 4.5. Partner passphrase hardening: salted slow PBKDF2, normalization, root-only config
+{
+  const sbox = path.join(tmp, 'pbkdf2-sbox');
+  fs.mkdirSync(sbox, { recursive: true });
+  const hash = makePartnerHash('partner-secret-42');
+  const confBody = `BLOCKER_COOLING_OFF_HOURS="0"\nBLOCKER_PARTNER_HASH="${hash}"\n`;
+  const cfg = { ...rp.DEFAULT_CONFIG, osFamily: 'debian', coolingOffHours: 0, partnerPasswordHash: hash };
+  const confOut = gn.buildBlockerConf(cfg);
+  assert(
+    confOut.includes(`BLOCKER_PARTNER_HASH="${hash}"`) && !confOut.includes('BLOCKER_PARTNER_SHA256='),
+    'buildBlockerConf emits BLOCKER_PARTNER_HASH (PBKDF2 string), not legacy SHA-256 variable'
+  );
+  const confPath = path.join(sbox, 'blocker.conf');
+  fs.writeFileSync(confPath, confBody, { mode: 0o600 });
+  fs.chmodSync(confPath, 0o600);
+  const patched = bg
+    .buildHardenedUninstallScript({ ...cfg, partnerPasswordHash: '' })
+    .replace('[[ "$(id -u)" -eq 0 ]] || { echo "Run as root (sudo)." >&2; exit 1; }', '# bypass root')
+    .replaceAll('/etc/blocker-adulte/blocker.conf', confPath)
+    .replaceAll('/var/lib/blocker-adulte', path.join(sbox, 'state'))
+    .replaceAll('/run/blocker-adulte', path.join(sbox, 'run'));
+  const f = writeExec(path.join(sbox, 'uninst.sh'), patched);
+
+  let r = spawnSync('bash', [f, '1'], { input: '  partner-secret-42  \n', encoding: 'utf8' });
+  assert(r.status === 0 && r.stdout.includes('Phase 1 token:'), 'PBKDF2 uninstall accepts passphrase after trimming leading/trailing spaces (same normalization as UI)');
+  r = spawnSync('bash', [f, '1'], { input: 'wrong-passphrase-xx\n', encoding: 'utf8' });
+  assert(r.status === 1 && r.stderr.includes('Invalid partner passphrase'), 'PBKDF2 uninstall rejects wrong passphrase');
+
+  const fakeBin = path.join(sbox, 'fakebin');
+  writeExec(path.join(fakeBin, 'openssl'), '#!/usr/bin/env bash\nexit 1\n');
+  r = spawnSync('bash', [f, '1'], {
+    input: 'partner-secret-42\n',
+    env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH}` },
+    encoding: 'utf8',
+  });
+  assert(r.status === 0 && r.stdout.includes('Phase 1 token:'), 'PBKDF2 uninstall falls back to python3 hashlib when openssl kdf is unavailable');
+
+  fs.writeFileSync(confPath, `BLOCKER_COOLING_OFF_HOURS="0"\nBLOCKER_PARTNER_HASH="${crypto.createHash('sha256').update('partner-secret-42').digest('hex')}"\n`);
+  r = spawnSync('bash', [f, '1'], { input: 'partner-secret-42\n', encoding: 'utf8' });
+  assert(r.status === 1 && r.stderr.includes('Unsupported partner hash format'), 'PBKDF2 uninstall rejects legacy unsalted SHA-256 hash');
+
+  const weakHash = makePartnerHash('partner-secret-42', 1000);
+  fs.writeFileSync(confPath, `BLOCKER_COOLING_OFF_HOURS="0"\nBLOCKER_PARTNER_HASH="${weakHash}"\n`);
+  r = spawnSync('bash', [f, '1'], { input: 'partner-secret-42\n', encoding: 'utf8' });
+  assert(r.status === 1 && r.stderr.includes('iteration count out of range'), 'PBKDF2 uninstall rejects weak iteration counts below 100000');
+
+  // UI/WebCrypto derivation matches shell verification format and normalizes spaces
+  try {
+    const derived = await rp.derivePartnerPasswordHash('correct horse battery staple');
+    assert(
+      rp.isValidPartnerPasswordHash(derived) && derived.startsWith('pbkdf2-sha256:600000:'),
+      'UI derives salted PBKDF2-SHA256 hash with 600000 iterations and random salt'
+    );
+    assert(await rp.verifyPartnerPassphrase('  correct horse battery staple  ', derived), 'UI verifies normalized PBKDF2 passphrase');
+    assert(!(await rp.verifyPartnerPassphrase('incorrect horse battery', derived)), 'UI rejects wrong PBKDF2 passphrase');
+    assert(!(await rp.verifyPartnerPassphrase('correct horse battery staple', crypto.createHash('sha256').update('x').digest('hex'))), 'UI rejects legacy unsalted SHA-256 hash');
+  } catch (e) {
+    assert(false, `UI PBKDF2 helpers failed: ${e}`);
+  }
+
+  const inst = bg.buildSelfContainedInstaller(cfg, []);
+  assert(inst.includes('chmod 0600 /etc/blocker-adulte/blocker.conf'), 'installer makes blocker.conf root-only (0600)');
+  assert(inst.includes('chmod 0600 /var/lib/blocker-adulte/baseline/blocker.conf'), 'installer makes baseline blocker.conf root-only (0600)');
+  assert(/dnsmasq-base nftables.*openssl|apk add dnsmasq nftables.*openssl/.test(inst), 'installer installs openssl for PBKDF2 verification');
+  assert(bg.buildSelfHealScript(false).includes('install -m 0600 "${BASEDIR}/blocker.conf"'), 'selfheal restores blocker.conf with 0600');
+  assert(bg.buildBlockerEditScript(false).includes('install -m 0600 "${PENDING_CONF}"'), 'blocker-edit installs committed blocker.conf with 0600');
+}
+
 // 4h. blocker-audit detects DNS leak AND passes when environment is healthy
 {
   const sbox = path.join(tmp, 'audit-sbox');
@@ -924,6 +1010,7 @@ exit 0
   );
   writeExec(path.join(mockBin, 'timeout'), '#!/usr/bin/env bash\nexit 1\n'); // simulate closed bypass ports
   writeExec(path.join(mockBin, 'auditctl'), '#!/usr/bin/env bash\nexit 0\n');
+  writeMockStat(mockBin);
   writeExec(path.join(mockBin, 'dig'), `#!/usr/bin/env bash\nif echo "$*" | grep -q 'dns.google'; then echo '8.8.8.8'; else echo '0.0.0.0'; fi\n`);
   const f = writeExec(path.join(sbox, 'audit.sh'), bg.buildAuditScript(false));
   const rLeak = spawnSync('bash', [f], {
@@ -981,6 +1068,18 @@ echo '0.0.0.0'
     encoding: 'utf8',
   });
   assert(rOk.status === 0 && rOk.stdout.includes('0 fail'), 'blocker-audit exits 0 with 0 fail on healthy system');
+
+  // 4.5: world-readable blocker.conf must be reported as a failure
+  writeMockStat(mockBin, '644 0');
+  const rPerm = spawnSync('bash', [fOk], {
+    env: { ...process.env, PATH: `${mockBin}:${process.env.PATH}` },
+    encoding: 'utf8',
+  });
+  assert(
+    rPerm.status === 1 && rPerm.stdout.includes('blocker.conf permissions are \'644 0\' (expected 600 root'),
+    'blocker-audit fails when blocker.conf is not root-only (0600)'
+  );
+  writeMockStat(mockBin);
 
   // Tamper baseline & unmanaged browser/Tor launcher detection
   const tamperConf = path.join(sbox, 'tampered.conf');
@@ -1265,9 +1364,9 @@ if [[ "$1" == "unmask" ]]; then echo "UNMASK: $2" >> "${logFile}"; exit 0; fi
   fs.mkdirSync(runDir, { recursive: true });
   writeExec(path.join(mockBin, 'systemctl'), '#!/usr/bin/env bash\nexit 0\n');
 
-  const hash = crypto.createHash('sha256').update('guard-pw-99').digest('hex');
+  const hash = makePartnerHash('guard-pw-99');
   const confPath = path.join(sbox, 'blocker.conf');
-  const origConf = `BLOCKER_COOLING_OFF_HOURS="24"\nBLOCKER_PARTNER_SHA256="${hash}"\n`;
+  const origConf = `BLOCKER_COOLING_OFF_HOURS="24"\nBLOCKER_PARTNER_HASH="${hash}"\n`;
   fs.writeFileSync(confPath, origConf);
   fs.writeFileSync(path.join(baseDir, 'blocker.conf'), origConf);
   const origHash = crypto.createHash('sha256').update(origConf).digest('hex');
@@ -2347,6 +2446,7 @@ exit 0
     );
     writeExec(path.join(mbin, 'timeout'), '#!/usr/bin/env bash\nexit 1\n');
     writeExec(path.join(mbin, 'auditctl'), '#!/usr/bin/env bash\nexit 0\n');
+    writeMockStat(mbin);
     const confPath = path.join(sbox, 'blocker.conf');
     const confBody = 'BLOCKER_SAFESEARCH="non"\nBLOCKER_BLOCK_TUNNELS="non"\n';
     fs.writeFileSync(confPath, confBody);
@@ -2920,7 +3020,7 @@ section('5. Evaluator & validator unit tests');
     fs.mkdirSync(etcDir3, { recursive: true });
     const conf3 = path.join(etcDir3, 'blocker.conf');
     fs.writeFileSync(conf3, 'BLOCKER_COOLING_OFF_HOURS="0"\nBLOCKER_PARTNER_SHA256=""\n');
-    const bakedHash = crypto.createHash('sha256').update('old-secret').digest('hex');
+    const bakedHash = makePartnerHash('old-secret');
     const unCfg = { ...rp.DEFAULT_CONFIG, coolingOffHours: 24, partnerPasswordHash: bakedHash };
     const uf = writeExec(
       path.join(sbox3, 'un.sh'),
@@ -2941,17 +3041,17 @@ section('5. Evaluator & validator unit tests');
     // Environment overrides MUST be ignored: baseline 72h + partner hash stay authoritative.
     const base3 = path.join(stateDir3, 'baseline');
     fs.mkdirSync(base3, { recursive: true });
-    fs.writeFileSync(path.join(base3, 'blocker.conf'), `BLOCKER_COOLING_OFF_HOURS="72"\nBLOCKER_PARTNER_SHA256="${bakedHash}"\n`);
+    fs.writeFileSync(path.join(base3, 'blocker.conf'), `BLOCKER_COOLING_OFF_HOURS="72"\nBLOCKER_PARTNER_HASH="${bakedHash}"\n`);
     fs.rmSync(path.join(runDir3, 'tokens'), { recursive: true, force: true });
     fs.rmSync(path.join(stateDir3, 'unlock-request'), { force: true });
     const r1env = spawnSync('bash', [uf, '1'], {
       input: 'wrong\n',
-      env: { ...process.env, BLOCKER_COOLING_OFF_HOURS: '0', BLOCKER_PARTNER_SHA256: '' },
+      env: { ...process.env, BLOCKER_COOLING_OFF_HOURS: '0', BLOCKER_PARTNER_HASH: '', BLOCKER_PARTNER_SHA256: '' },
       encoding: 'utf8',
     });
     assert(
       r1env.status === 1 && r1env.stderr.includes('Invalid partner passphrase') && !r1env.stdout.includes('Phase 1 token'),
-      'uninstall ignores BLOCKER_COOLING_OFF_HOURS / BLOCKER_PARTNER_SHA256 from environment'
+      'uninstall ignores BLOCKER_COOLING_OFF_HOURS / BLOCKER_PARTNER_HASH from environment'
     );
   }
 
@@ -2966,8 +3066,8 @@ section('5. Evaluator & validator unit tests');
     fs.mkdirSync(blEnv, { recursive: true });
     fs.mkdirSync(runEnv, { recursive: true });
     const confEnv = path.join(sboxEnv, 'blocker.conf');
-    const hashEnv = crypto.createHash('sha256').update('env-secret').digest('hex');
-    const bodyEnv = `BLOCKER_COOLING_OFF_HOURS="24"\nBLOCKER_PARTNER_SHA256="${hashEnv}"\n`;
+    const hashEnv = makePartnerHash('env-secret');
+    const bodyEnv = `BLOCKER_COOLING_OFF_HOURS="24"\nBLOCKER_PARTNER_HASH="${hashEnv}"\n`;
     fs.writeFileSync(confEnv, bodyEnv);
     fs.writeFileSync(path.join(baseEnv, 'blocker.conf'), bodyEnv);
     fs.writeFileSync(path.join(blEnv, '50-perso.conf'), 'address=/example.org/#\n');
@@ -2983,12 +3083,12 @@ section('5. Evaluator & validator unit tests');
     );
     const renv = spawnSync('bash', [ef, 'remove-domain', 'example.org'], {
       input: 'env-secret\n',
-      env: { ...process.env, BLOCKER_COOLING_OFF_HOURS: '0', BLOCKER_PARTNER_SHA256: '' },
+      env: { ...process.env, BLOCKER_COOLING_OFF_HOURS: '0', BLOCKER_PARTNER_HASH: '', BLOCKER_PARTNER_SHA256: '' },
       encoding: 'utf8',
     });
     assert(
       renv.status === 1 && renv.stdout.includes('Edit cooling-off started (24h)') && renv.stdout.includes('started') === true,
-      'blocker-edit ignores BLOCKER_COOLING_OFF_HOURS / BLOCKER_PARTNER_SHA256 from environment'
+      'blocker-edit ignores BLOCKER_COOLING_OFF_HOURS / BLOCKER_PARTNER_HASH from environment'
     );
     assert(
       fs.readFileSync(path.join(blEnv, '50-perso.conf'), 'utf8').includes('example.org'),

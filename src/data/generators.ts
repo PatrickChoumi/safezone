@@ -82,7 +82,7 @@ export function buildBlockerConf(config: BlockerConfig): string {
     `BLOCKER_BLOCK_QUIC_GLOBAL="${config.blockQuicGlobal ? 'oui' : 'non'}"`,
     `BLOCKER_DISABLE_DEVTOOLS="${config.disableDevTools ? 'oui' : 'non'}"`,
     `BLOCKER_COOLING_OFF_HOURS="${config.coolingOffHours}"`,
-    `BLOCKER_PARTNER_SHA256="${escapeBashDoubleQuoted(config.partnerPasswordHash)}"`,
+    `BLOCKER_PARTNER_HASH="${escapeBashDoubleQuoted(config.partnerPasswordHash)}"`,
     `BLOCKER_LIST_SOURCES="${escapeBashDoubleQuoted(sourceUrls.join('\n'))}"`,
   ].join('\n');
 }

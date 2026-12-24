@@ -54,7 +54,7 @@ export interface BlockerConfig {
   listsLastUpdatedDaysAgo: number;
   dockerDetected: boolean;
   coolingOffHours: 0 | 24 | 72 | 168;
-  partnerPasswordHash: string; // SHA-256 hex digest only (never plaintext)
+  partnerPasswordHash: string; // PBKDF2-SHA256 salted digest string only (never plaintext)
 }
 
 export interface UninstallState {
