@@ -1040,8 +1040,10 @@ if [[ "$1" == "is-enabled" ]]; then
     if [[ -f "${sbox}/resolver-disabled" ]]; then echo "disabled"; exit 1; fi
     echo "enabled"; exit 0
 fi
-if [[ "$1" == "is-active" ]]; then exit 3; fi
+if [[ "$1" == "is-active" ]]; then exit "\${MOCK_IS_ACTIVE_RC:-3}"; fi
+if [[ "$1" == "show" ]]; then echo "\${MOCK_ACTIVE_MONO:-}"; exit 0; fi
 if [[ "$1" == "start" ]]; then echo "START: $2" >> "${logFile}"; exit 0; fi
+if [[ "$1" == "restart" ]]; then echo "RESTART: $2" >> "${logFile}"; exit 0; fi
 if [[ "$1" == "enable" ]]; then echo "ENABLE: $2" >> "${logFile}"; exit 0; fi
 if [[ "$1" == "unmask" ]]; then echo "UNMASK: $2" >> "${logFile}"; exit 0; fi
 `);
@@ -1096,6 +1098,25 @@ if [[ "$1" == "-f" ]]; then echo "NFT: $2" >> "${logFile}"; exit 0; fi
   const capLog = fs.readFileSync(logFile, 'utf8');
   assert(capLog.includes('INTERVAL=30'), 'blocker-guard caps sleep interval to WATCHDOG_USEC/2');
   assert(capLog.includes('NOTIFY: WATCHDOG=1'), 'blocker-guard pings systemd WATCHDOG=1 when WATCHDOG_USEC set');
+
+  // Slow-load protection: never restart dnsmasq during its warm-up window
+  writeExec(path.join(mockBin, 'dig'), '#!/usr/bin/env bash\nexit 1\n');
+  fs.writeFileSync(logFile, '');
+  const recentMono = execFileSync('awk', ['{printf "%.0f", ($1 - 1) * 1000000}', '/proc/uptime'], { encoding: 'utf8' }).trim();
+  spawnSync('bash', [f], {
+    env: { ...process.env, MOCK_IS_ACTIVE_RC: '0', MOCK_ACTIVE_MONO: recentMono, PATH: `${mockBin}:${process.env.PATH}` },
+    encoding: 'utf8',
+  });
+  const warmLog = fs.readFileSync(logFile, 'utf8');
+  assert(!warmLog.includes('RESTART: blocker-resolver.service'), 'blocker-guard does not restart dnsmasq while it is warming up');
+  fs.writeFileSync(logFile, '');
+  spawnSync('bash', [f], {
+    env: { ...process.env, MOCK_IS_ACTIVE_RC: '0', MOCK_ACTIVE_MONO: '0', PATH: `${mockBin}:${process.env.PATH}` },
+    encoding: 'utf8',
+  });
+  const staleLog = fs.readFileSync(logFile, 'utf8');
+  assert(staleLog.includes('RESTART: blocker-resolver.service'), 'blocker-guard restarts a long-running unresponsive resolver');
+  fs.rmSync(path.join(mockBin, 'dig'));
 }
 
 // 4j. blocker-selfheal skips chattr +i during atomic upgrade & AUTO-REVERTS tampered baseline BEFORE sourcing
@@ -1658,6 +1679,7 @@ echo '0.0.0.0'
       ['/usr/sbin/blocker-', path.join(root, 'usr/sbin/blocker-')],
       ['/usr/sbin', path.join(root, 'usr/sbin')],
       ['/var/lib/blocker-adulte', path.join(root, 'var/lib/blocker-adulte')],
+      ['/run/systemd/system', path.join(root, 'run/systemd/system')],
       ['/run/blocker-adulte-install.lock', path.join(root, 'run/blocker-adulte-install.lock')],
       ['/run/blocker-adulte', path.join(root, 'run/blocker-adulte')],
     ];
@@ -1689,6 +1711,8 @@ echo '0.0.0.0'
     fs.mkdirSync(path.join(root, 'etc/sysconfig'), { recursive: true });
     fs.mkdirSync(path.join(root, 'home'), { recursive: true });
     fs.mkdirSync(path.join(root, 'usr/sbin'), { recursive: true });
+    // Simulate a running systemd inside the sandbox so Alpine fail-fast/guards never depend on the host
+    fs.mkdirSync(path.join(root, 'run/systemd/system'), { recursive: true });
     fs.writeFileSync(path.join(root, 'etc/hosts'), '127.0.0.1 localhost\n');
     if (fam === 'arch') {
       fs.writeFileSync(path.join(root, 'etc/mkinitcpio.conf'), 'HOOKS=(base udev autodetect modconf block filesystems keyboard fsck)\n');
@@ -2062,11 +2086,14 @@ if [[ "$url" == *dm.txt ]]; then cp "${feedFile}" "$out"; else cp "${hostsFeed}"
     fs.mkdirSync(emptyBin, { recursive: true });
     writeExec(path.join(emptyBin, 'apk'), `#!/usr/bin/env bash\ntouch "${sboxAlp}/apk_ran"\n`);
     writeExec(path.join(emptyBin, 'id'), '#!/bin/bash\necho 0\n');
-    const alpScript = bg
+    const alpRaw = bg
       .buildSelfContainedInstaller({ ...rp.DEFAULT_CONFIG, osFamily: 'alpine' }, PERSONAL)
       .replace('[[ "$(id -u)" -eq 0 ]] || { echo "Must be run as root (sudo)." >&2; exit 1; }', '# bypass root');
+    assert(alpRaw.includes('[[ ! -d /run/systemd/system ]]'), 'alpine guard also requires a running systemd (/run/systemd/system)');
+    const fakeSystemdAlp = path.join(sboxAlp, 'run-systemd');
+    fs.mkdirSync(fakeSystemdAlp, { recursive: true });
+    const alpScript = alpRaw.replaceAll('/run/systemd/system', fakeSystemdAlp);
     const alpFile = writeExec(path.join(sboxAlp, 'install-alpine.sh'), alpScript);
-    assert(alpScript.includes('[[ ! -d /run/systemd/system ]]'), 'alpine guard also requires a running systemd (/run/systemd/system)');
     const rAlp = spawnSync('/bin/bash', [alpFile], { env: { PATH: emptyBin }, encoding: 'utf8' });
     assert(rAlp.status === 1 && rAlp.stderr.includes('OpenRC without systemd'), 'alpine installer fails fast when systemctl is missing');
     assert(!fs.existsSync(path.join(sboxAlp, 'apk_ran')), 'alpine fail-fast aborts BEFORE running apk add');
@@ -2094,6 +2121,9 @@ if [[ "$url" == *dm.txt ]]; then cp "${feedFile}" "$out"; else cp "${hostsFeed}"
     writeExec(path.join(vmBin, 'nft'), '#!/usr/bin/env bash\nexit 0\n');
     writeExec(path.join(vmBin, 'dnsmasq'), '#!/usr/bin/env bash\nexit 0\n');
     writeExec(path.join(vmBin, 'systemd-analyze'), '#!/usr/bin/env bash\nexit 0\n');
+    writeExec(path.join(vmBin, 'ss'), '#!/usr/bin/env bash\nexit 0\n');
+    const fakeSystemd = path.join(sboxVm, 'run-systemd');
+    fs.mkdirSync(fakeSystemd, { recursive: true });
     const mockAudit = writeExec(path.join(vmBin, 'blocker-audit'), '#!/usr/bin/env bash\necho "audit ok"\nexit 0\n');
     const mockDnsConf = path.join(sboxVm, 'dnsmasq.conf');
     fs.writeFileSync(mockDnsConf, '# test\n');
@@ -2103,6 +2133,7 @@ if [[ "$url" == *dm.txt ]]; then cp "${feedFile}" "$out"; else cp "${hostsFeed}"
         .buildVmPreflightScript(false)
         .replaceAll('/usr/sbin/blocker-audit', mockAudit)
         .replaceAll('/etc/dnsmasq.d/blocker-adulte.conf', mockDnsConf)
+        .replaceAll('/run/systemd/system', fakeSystemd)
     );
     assert(spawnSync('bash', ['-n', vmFile], { encoding: 'utf8' }).status === 0, 'vm-preflight-test.sh bash -n ok');
     const rPre = spawnSync('bash', [vmFile, '--pre'], { env: { ...process.env, PATH: `${vmBin}:${process.env.PATH}` }, encoding: 'utf8' });

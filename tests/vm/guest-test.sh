@@ -321,9 +321,13 @@ EOF
         fi
         idx=$((idx + 1))
     done
-    if nft list table ip blocker_adulte_nat 2>/dev/null | grep -q 'redirect to :53'; then
+    nat_dump="$(nft list table ip blocker_adulte_nat 2>&1 || true)"
+    if grep -q 'redirect to :53' <<< "${nat_dump}"; then
         pass "${tag}: DNS redirect rule active after rollback"
     else
+        echo "--- nft list table ip blocker_adulte_nat ---" >&2
+        printf '%s\n' "${nat_dump}" >&2
+        journalctl -u blocker-guard -n 30 --no-pager >&2 2>&1 || true
         fail "${tag}: DNS redirect rule missing after rollback"
     fi
 

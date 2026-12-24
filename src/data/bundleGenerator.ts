@@ -439,7 +439,17 @@ while true; do
             logger -t blocker-adulte "ERROR: failed to start blocker-resolver.service" 2>/dev/null || true
         fi
     elif command -v dig >/dev/null 2>&1; then
-        if ! dig +short +time=2 +tries=1 @127.0.0.1 dns.google >/dev/null 2>&1; then
+        # On slow machines dnsmasq may take a while to load large blocklists
+        # right after starting. Never restart it during that warm-up window.
+        res_mono="$(systemctl show -p ActiveEnterTimestampMonotonic --value blocker-resolver.service 2>/dev/null || true)"
+        now_mono="$(awk '{printf "%.0f", $1 * 1000000}' /proc/uptime 2>/dev/null || true)"
+        res_grace=0
+        if [[ "\${res_mono}" =~ ^[0-9]+$ && "\${now_mono}" =~ ^[0-9]+$ ]]; then
+            if [[ $(( now_mono - res_mono )) -lt 60000000 ]]; then
+                res_grace=1
+            fi
+        fi
+        if [[ "\${res_grace}" -eq 0 ]] && ! dig +short +time=2 +tries=1 @127.0.0.1 dns.google >/dev/null 2>&1; then
             logger -t blocker-adulte "REPAIR: blocker-resolver.service unresponsive to DNS probe, restarting"
             if ! systemctl restart blocker-resolver.service 2>/dev/null; then
                 logger -t blocker-adulte "ERROR: failed to restart blocker-resolver.service" 2>/dev/null || true
@@ -2094,9 +2104,21 @@ sz_unit_enabled_flag() {
 }
 
 sz_verify_unit_state() {
-    local u="$1" want_en="$2" want_ac="$3" en_now ac_now=0
+    local u="$1" want_en="$2" want_ac="$3" en_now ac_now=0 tries=0
     en_now="$(sz_unit_enabled_flag "\${u}")"
-    systemctl is-active --quiet "\${u}" 2>/dev/null && ac_now=1 || true
+    while :; do
+        ac_now=0
+        systemctl is-active --quiet "\${u}" 2>/dev/null && ac_now=1 || true
+        if [[ "\${ac_now}" -eq "\${want_ac}" ]]; then
+            break
+        fi
+        if [[ "\${want_ac}" -eq 1 && "\${tries}" -lt 20 ]]; then
+            tries=$((tries + 1))
+            sleep 0.5
+            continue
+        fi
+        break
+    done
     if [[ "\${en_now}" -ne "\${want_en}" || "\${ac_now}" -ne "\${want_ac}" ]]; then
         echo "[ROLLBACK] ERROR: unit \${u} not restored (enabled=\${en_now}/want \${want_en}, active=\${ac_now}/want \${want_ac})" >&2
         return 1
