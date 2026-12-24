@@ -1455,8 +1455,10 @@ exec /usr/bin/passwd "$@"
   const sbox = path.join(tmp, 'guard-sbox');
   const mockBin = path.join(sbox, 'bin');
   const runDir = path.join(sbox, 'run');
+  const stateDir = path.join(sbox, 'state');
   fs.mkdirSync(mockBin, { recursive: true });
   fs.mkdirSync(runDir, { recursive: true });
+  fs.mkdirSync(stateDir, { recursive: true });
   const logFile = path.join(sbox, 'actions.log');
   writeExec(path.join(mockBin, 'logger'), `#!/usr/bin/env bash\necho "LOG: $*" >> "${logFile}"\n`);
   writeExec(path.join(mockBin, 'systemctl'), `#!/usr/bin/env bash
@@ -1484,6 +1486,7 @@ if [[ "$1" == "-f" ]]; then echo "NFT: $2" >> "${logFile}"; exit 0; fi
       .buildGuardScript(false)
       .replaceAll('/etc/blocker-adulte/blocker.conf', path.join(sbox, 'blocker.conf'))
       .replaceAll('/run/blocker-adulte', runDir)
+      .replaceAll('/var/lib/blocker-adulte', stateDir)
       .replace('while true; do', 'for _i in 1; do')
       .replaceAll('sleep "${INTERVAL}"', 'echo "INTERVAL=${INTERVAL}" >> "' + logFile + '"')
       .replace("awk '{printf \"%.0f\", $1 * 1000000}' /proc/uptime", `awk '{printf "%.0f", $1 * 1000000}' "${path.join(sbox, 'uptime')}"`)
@@ -1549,6 +1552,28 @@ if [[ "$1" == "-f" ]]; then echo "NFT: $2" >> "${logFile}"; exit 0; fi
   });
   const zeroLog = fs.readFileSync(logFile, 'utf8');
   assert(zeroLog.includes('RESTART: blocker-resolver.service'), 'blocker-guard probes resolver when activation timestamp is unavailable');
+  // Section 5: fresh list-update lock suppresses restarts even after the 60s warm-up window
+  const updLock = path.join(stateDir, 'list-update-in-progress');
+  fs.writeFileSync(updLock, '');
+  fs.writeFileSync(logFile, '');
+  spawnSync('bash', [f], {
+    env: { ...process.env, MOCK_IS_ACTIVE_RC: '0', MOCK_ACTIVE_MONO: '1900000000', PATH: `${mockBin}:${process.env.PATH}` },
+    encoding: 'utf8',
+  });
+  const lockLog = fs.readFileSync(logFile, 'utf8');
+  assert(!lockLog.includes('RESTART: blocker-resolver.service'), 'blocker-guard does not restart dnsmasq while list-update lock is held');
+  assert(!lockLog.includes('START: blocker-resolver.service'), 'blocker-guard leaves active resolver running while list-update lock is held');
+  // Stale lock older than 15 min is ignored so a crashed updater cannot disable repair
+  const staleLockTime = new Date(Date.now() - 20 * 60 * 1000);
+  fs.utimesSync(updLock, staleLockTime, staleLockTime);
+  fs.writeFileSync(logFile, '');
+  spawnSync('bash', [f], {
+    env: { ...process.env, MOCK_IS_ACTIVE_RC: '0', MOCK_ACTIVE_MONO: '1900000000', PATH: `${mockBin}:${process.env.PATH}` },
+    encoding: 'utf8',
+  });
+  const staleLockLog = fs.readFileSync(logFile, 'utf8');
+  assert(staleLockLog.includes('RESTART: blocker-resolver.service'), 'blocker-guard ignores stale list-update lock older than 15 min');
+  fs.rmSync(updLock);
   fs.rmSync(path.join(mockBin, 'dig'));
 }
 
@@ -2510,15 +2535,179 @@ echo '0.0.0.0'
     writeExec(path.join(mockBin, 'auditctl'), '#!/usr/bin/env bash\nexit 0\n');
     const f = writeExec(
       path.join(sbox, 'audit-fresh.sh'),
-      bg.buildAuditScript(false).replaceAll('/var/lib/blocker-adulte/blocklists/20-combined.conf', combFile)
+      bg
+        .buildAuditScript(false)
+        .replaceAll('/var/lib/blocker-adulte/blocklists/20-combined.conf', combFile)
+        .replaceAll('/var/lib/blocker-adulte/list-update-status', path.join(sbox, 'list-update-status'))
     );
     const rFresh = spawnSync('bash', [f], { env: { ...process.env, PATH: `${mockBin}:${process.env.PATH}` }, encoding: 'utf8' });
     assert(rFresh.stdout.includes('Combined blocklist fresh: 2 rules'), 'blocker-audit reports fresh combined blocklist');
+    assert(rFresh.stdout.includes('last success: 20'), 'blocker-audit displays last-success date (mtime fallback)');
     // Backdate mtime by 96h
     const oldTime = new Date(Date.now() - 96 * 3600 * 1000);
     fs.utimesSync(combFile, oldTime, oldTime);
     const rStale = spawnSync('bash', [f], { env: { ...process.env, PATH: `${mockBin}:${process.env.PATH}` }, encoding: 'utf8' });
     assert(rStale.stdout.includes('Combined blocklist stale'), 'blocker-audit warns on >72h stale combined blocklist');
+  }
+
+  // 4w. Section 5 list-update: source-loss signal, max download size, persistent status/last success
+  {
+    const sbox = path.join(tmp, 'list5-sbox');
+    const mockBin = path.join(sbox, 'bin');
+    const stateDir = path.join(sbox, 'state');
+    const blDir = path.join(stateDir, 'blocklists');
+    fs.mkdirSync(mockBin, { recursive: true });
+    fs.mkdirSync(blDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(sbox, 'blocker.conf'),
+      'BLOCKER_LIST_SOURCES="hosts|https://good.example/list.txt\nhosts|https://down.example/list.txt"\n'
+    );
+    const curlLog = path.join(sbox, 'curl-args.log');
+    writeExec(path.join(mockBin, 'blocker-safesearch'), '#!/usr/bin/env bash\nexit 0\n');
+    writeExec(path.join(mockBin, 'dnsmasq'), '#!/usr/bin/env bash\nexit 0\n');
+    writeExec(path.join(mockBin, 'systemctl'), '#!/usr/bin/env bash\nexit 0\n');
+    writeExec(path.join(mockBin, 'logger'), '#!/usr/bin/env bash\nexit 0\n');
+    writeExec(
+      path.join(mockBin, 'curl'),
+      `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "${curlLog}"
+out=""; url=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    https://*) url="$1"; shift ;;
+    *) shift ;;
+  esac
+done
+if [[ "$url" == *down.example* ]]; then
+  echo "curl: (22) simulated 503" >&2
+  exit 22
+fi
+awk 'BEGIN{for(i=1;i<=600;i++) print "0.0.0.0 ok" i ".example.com"}' > "$out"
+`
+    );
+    const fUpd = writeExec(
+      path.join(sbox, 'upd5.sh'),
+      bg
+        .buildListUpdateScript(false)
+        .replaceAll('/etc/blocker-adulte/blocker.conf', path.join(sbox, 'blocker.conf'))
+        .replaceAll('/var/lib/blocker-adulte', stateDir)
+        .replaceAll('/usr/lib/blocker-adulte/blocker-safesearch', path.join(mockBin, 'blocker-safesearch'))
+    );
+    const envUpd = { ...process.env, PATH: `${mockBin}:${process.env.PATH}` };
+    const rOneLost = spawnSync('bash', [fUpd], { env: envUpd, encoding: 'utf8' });
+    const statusFile = path.join(stateDir, 'list-update-status');
+    const status1 = fs.readFileSync(statusFile, 'utf8');
+    assert(
+      rOneLost.status === 0 && rOneLost.stdout.includes('600 unique rules active'),
+      'list-update succeeds with remaining source when one source is lost'
+    );
+    assert(
+      !fs.existsSync(path.join(stateDir, 'list-update-in-progress')),
+      'list-update removes its in-progress lock on exit'
+    );
+    assert(
+      rOneLost.stderr.includes('source lost https://down.example/list.txt') &&
+        rOneLost.stderr.includes('1/2 source(s) lost'),
+      'list-update signals a lost source even when total rules remain sufficient'
+    );
+    assert(
+      status1.includes('LAST_RESULT="ok-degraded"') &&
+        status1.includes('LAST_SOURCES_TOTAL="2"') &&
+        status1.includes('LAST_SOURCES_FAILED="1"') &&
+        status1.includes('LAST_FAILED_URLS="https://down.example/list.txt"') &&
+        /LAST_SUCCESS="[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]+Z"/.test(status1),
+      'list-update persists degraded result, failed URL count and last-success timestamp'
+    );
+    const argsLog = fs.readFileSync(curlLog, 'utf8');
+    assert(
+      argsLog.includes("--proto '=https'") || argsLog.includes('--proto =https'),
+      'list-update restricts downloads to HTTPS'
+    );
+    assert(
+      argsLog.includes('--max-filesize 52428800'),
+      'list-update passes the default 50 MiB max download size to curl'
+    );
+
+    // Audit displays last success date and warns about the lost source
+    const mockAuditBin = path.join(sbox, 'audit-bin');
+    fs.mkdirSync(mockAuditBin, { recursive: true });
+    writeExec(path.join(mockAuditBin, 'systemctl'), '#!/usr/bin/env bash\nexit 0\n');
+    writeExec(path.join(mockAuditBin, 'nft'), '#!/usr/bin/env bash\nexit 0\n');
+    writeExec(path.join(mockAuditBin, 'timeout'), '#!/usr/bin/env bash\nexit 1\n');
+    writeExec(path.join(mockAuditBin, 'auditctl'), '#!/usr/bin/env bash\nexit 0\n');
+    const fAudit = writeExec(
+      path.join(sbox, 'audit5.sh'),
+      bg
+        .buildAuditScript(false)
+        .replaceAll('/var/lib/blocker-adulte/blocklists/20-combined.conf', path.join(blDir, '20-combined.conf'))
+        .replaceAll('/var/lib/blocker-adulte/list-update-status', statusFile)
+    );
+    const rAudit = spawnSync('bash', [fAudit], { env: { ...process.env, PATH: `${mockAuditBin}:${process.env.PATH}` }, encoding: 'utf8' });
+    assert(
+      rAudit.stdout.includes('List source loss: 1/2 source(s) failed') &&
+        rAudit.stdout.includes('https://down.example/list.txt') &&
+        rAudit.stdout.includes('last success: 20'),
+      'blocker-audit warns on source loss and shows the last-success date'
+    );
+
+    // Failed update preserves the previous LAST_SUCCESS
+    const prevSuccess = status1.match(/LAST_SUCCESS="([^"]+)"/)[1];
+    writeExec(
+      path.join(mockBin, 'curl'),
+      `#!/usr/bin/env bash
+out=""; while [[ $# -gt 0 ]]; do case "$1" in -o) out="$2"; shift 2 ;; *) shift ;; esac; done
+: > "$out"; exit 22
+`
+    );
+    const rAllFailed = spawnSync('bash', [fUpd], { env: { ...process.env, PATH: `${mockBin}:${process.env.PATH}` }, encoding: 'utf8' });
+    const status2 = fs.readFileSync(statusFile, 'utf8');
+    assert(rAllFailed.status === 1, 'list-update fails when all sources are lost');
+    assert(
+      status2.includes('LAST_RESULT="rejected-low-count"') && status2.includes(`LAST_SUCCESS="${prevSuccess}"`),
+      'failed list-update keeps the previous last-success timestamp in status'
+    );
+    const rAuditFail = spawnSync('bash', [fAudit], { env: { ...process.env, PATH: `${mockAuditBin}:${process.env.PATH}` }, encoding: 'utf8' });
+    assert(
+      rAuditFail.stdout.includes('Last list-update failed (rejected-low-count'),
+      'blocker-audit warns when the last list-update failed'
+    );
+
+    // Oversized download is rejected even when curl returns 0
+    fs.writeFileSync(
+      path.join(sbox, 'blocker.conf'),
+      'BLOCKER_LIST_SOURCES="hosts|https://good.example/list.txt\nhosts|https://huge.example/list.txt"\n'
+    );
+    writeExec(
+      path.join(mockBin, 'curl'),
+      `#!/usr/bin/env bash
+out=""; url=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in -o) out="$2"; shift 2 ;; https://*) url="$1"; shift ;; *) shift ;; esac
+done
+if [[ "$url" == *huge.example* ]]; then
+  awk 'BEGIN{for(i=1;i<=600;i++) print "0.0.0.0 huge" i ".example.com"; for(i=0;i<80;i++) print "# padding padding padding padding"}' > "$out"
+else
+  awk 'BEGIN{for(i=1;i<=600;i++) print "0.0.0.0 ok" i ".example.com"}' > "$out"
+fi
+`
+    );
+    // Good feed is ~15.5 KB; huge feed adds padding to ~19.4 KB, over the 17,000-byte cap.
+    const rHuge = spawnSync('bash', [fUpd], {
+      env: { ...envUpd, BLOCKER_LIST_MAX_BYTES: '17000' },
+      encoding: 'utf8',
+    });
+    const status3 = fs.readFileSync(statusFile, 'utf8');
+    assert(
+      rHuge.status === 0 &&
+        rHuge.stderr.includes('source lost https://huge.example/list.txt') &&
+        rHuge.stderr.includes('exceeds limit 17000'),
+      'list-update rejects a source whose download exceeds BLOCKER_LIST_MAX_BYTES'
+    );
+    assert(
+      status3.includes('LAST_SOURCES_FAILED="1"') && status3.includes('LAST_FAILED_URLS="https://huge.example/list.txt"'),
+      'oversized source loss is recorded in status'
+    );
   }
 
   // 4u. dnsmasq/hosts parser normalization (HaGeZi variants) & WatchdogSec scaling

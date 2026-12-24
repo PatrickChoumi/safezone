@@ -201,11 +201,22 @@ set -euo pipefail
 CONF="/etc/blocker-adulte/blocker.conf"
 STATEDIR="/var/lib/blocker-adulte"
 DEST="\${STATEDIR}/blocklists"
+STATUS_FILE="\${STATEDIR}/list-update-status"
+LOCKFILE="\${STATEDIR}/list-update-in-progress"
 WORK="$(mktemp -d)"
 TMP_TARGET=""
+# Section 5: bound each feed download and expose configurable overrides.
+MAX_BYTES="\${BLOCKER_LIST_MAX_BYTES:-52428800}"
+[[ "\${MAX_BYTES}" =~ ^[0-9]+$ && "\${MAX_BYTES}" -ge 1024 ]] || MAX_BYTES=52428800
+FETCH_TIMEOUT="\${BLOCKER_LIST_TIMEOUT:-60}"
+[[ "\${FETCH_TIMEOUT}" =~ ^[0-9]+$ && "\${FETCH_TIMEOUT}" -ge 5 ]] || FETCH_TIMEOUT=60
+SOURCE_TOTAL=0
+SOURCE_FAILED=0
+FAILED_URLS=""
 cleanup() {
     rm -rf "\${WORK}" 2>/dev/null || true
     [[ -n "\${TMP_TARGET:-}" ]] && rm -f "\${TMP_TARGET}" 2>/dev/null || true
+    rm -f "\${LOCKFILE}" 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -223,6 +234,42 @@ label_blocklist() {
 # shellcheck source=/dev/null
 [[ -r "\${CONF}" ]] && source "\${CONF}"
 install -d -m 0755 "\${DEST}"
+
+PREV_LAST_SUCCESS=""
+if [[ -r "\${STATUS_FILE}" ]]; then
+    PREV_LAST_SUCCESS="$(awk -F'"' '$1 == "LAST_SUCCESS=" { print $2; exit }' "\${STATUS_FILE}" 2>/dev/null || true)"
+fi
+
+now_iso() {
+    date -u +%Y-%m-%dT%H:%M:%SZ
+}
+
+# Persist last attempt/result/source-loss/last-success so blocker-audit and
+# operators can see a lost source or a failed refresh even if the old list is kept.
+write_status() {
+    local result="$1" detail="$2" success_ts="$3"
+    local tmp_status="\${WORK}/status"
+    detail="$(printf '%s' "\${detail}" | tr -d '"\\r\\n')"
+    {
+        printf 'LAST_ATTEMPT="%s"\\n' "$(now_iso)"
+        printf 'LAST_SUCCESS="%s"\\n' "\${success_ts}"
+        printf 'LAST_RESULT="%s"\\n' "\${result}"
+        printf 'LAST_DETAIL="%s"\\n' "\${detail}"
+        printf 'LAST_SOURCES_TOTAL="%s"\\n' "\${SOURCE_TOTAL:-0}"
+        printf 'LAST_SOURCES_FAILED="%s"\\n' "\${SOURCE_FAILED:-0}"
+        printf 'LAST_FAILED_URLS="%s"\\n' "\${FAILED_URLS:-}"
+        printf 'LAST_RULES="%s"\\n' "\${COUNT:-0}"
+    } > "\${tmp_status}"
+    install -m 0644 "\${tmp_status}" "\${STATUS_FILE}" 2>/dev/null || true
+}
+
+mark_source_failed() {
+    local url="$1" reason="$2"
+    SOURCE_FAILED=$((SOURCE_FAILED + 1))
+    FAILED_URLS="\${FAILED_URLS}\${FAILED_URLS:+ }\${url}"
+    echo "[list-update] WARN: source lost \${url} (\${reason}); continuing with remaining sources." >&2
+    logger -t blocker-adulte "WARN: list source lost (\${url}: \${reason})" 2>/dev/null || true
+}
 
 convert_to_dnsmasq() {
     local fmt="$1" infile="$2"
@@ -317,11 +364,21 @@ while IFS='|' read -r fmt url; do
     url="\${url%\"\${url##*[![:space:]]}\"}"
     [[ -n "\${url:-}" ]] || continue
     [[ "\${url}" == https://* ]] || continue
+    SOURCE_TOTAL=$((SOURCE_TOTAL + 1))
+    safe_url="$(printf '%s' "\${url}" | tr -d '"\\r\\n')"
     echo "[list-update] Fetching \${url} (\${fmt})..."
-    if curl -fsSL --max-time 60 --retry 2 "\${url}" -o "\${RAW}"; then
+    if curl -fsSL --proto '=https' --max-time "\${FETCH_TIMEOUT}" --max-filesize "\${MAX_BYTES}" --retry 2 "\${url}" -o "\${RAW}" 2>"\${WORK}/curl.err"; then
+        raw_size="$(wc -c < "\${RAW}" | tr -d ' ')"
+        if [[ "\${raw_size}" -gt "\${MAX_BYTES}" ]]; then
+            mark_source_failed "\${safe_url}" "download \${raw_size} bytes exceeds limit \${MAX_BYTES}"
+            rm -f "\${RAW}"
+            continue
+        fi
         convert_to_dnsmasq "\${fmt}" "\${RAW}" >> "\${PARSED}"
     else
-        echo "[list-update] WARN: failed to fetch \${url}, skipping." >&2
+        fetch_err="$(tr '\\n' ' ' < "\${WORK}/curl.err" 2>/dev/null | cut -c1-160 || true)"
+        mark_source_failed "\${safe_url}" "curl failed\${fetch_err:+: \${fetch_err}}"
+        rm -f "\${RAW}"
     fi
 done <<< "\${BLOCKER_LIST_SOURCES:-}"
 
@@ -331,6 +388,7 @@ COUNT="$(wc -l < "\${OUT}" | tr -d ' ')"
 if [[ "\${COUNT}" -lt 500 ]]; then
     echo "[list-update] ERROR: combined list only has \${COUNT} rules (<500). Keeping existing list." >&2
     logger -t blocker-adulte "WARN: list-update rejected (\${COUNT} rules < 500); keeping existing list" 2>/dev/null || true
+    write_status "rejected-low-count" "combined list only \${COUNT} rules (<500)" "\${PREV_LAST_SUCCESS}"
     exit 1
 fi
 
@@ -349,6 +407,7 @@ if [[ -f "\${TARGET}" ]]; then
         if (( COUNT * 2 < PREV_COUNT )); then
             echo "[list-update] ERROR: suspicious drop (\${COUNT} vs \${PREV_COUNT} previous, >50% shrink). Keeping existing list." >&2
             logger -t blocker-adulte "WARN: list-update rejected (drop \${COUNT} < 50% of \${PREV_COUNT}); keeping existing list" 2>/dev/null || true
+            write_status "rejected-shrink" "suspicious drop \${COUNT} < 50% of \${PREV_COUNT}" "\${PREV_LAST_SUCCESS}"
             exit 1
         fi
     fi
@@ -359,10 +418,14 @@ if command -v dnsmasq >/dev/null 2>&1; then
     if ! dnsmasq --test --conf-file="\${OUT}" >/dev/null 2>&1; then
         echo "[list-update] ERROR: dnsmasq validation failed. Keeping existing list." >&2
         logger -t blocker-adulte "ERROR: list-update dnsmasq --test failed; keeping existing list" 2>/dev/null || true
+        write_status "rejected-dnsmasq-test" "dnsmasq --test failed" "\${PREV_LAST_SUCCESS}"
         exit 1
     fi
 fi
 
+# Section 5: tell blocker-guard a list refresh/restart is in progress so it
+# never restarts dnsmasq while it loads a large list on a slow machine.
+: > "\${LOCKFILE}" 2>/dev/null || true
 install -m 0644 "\${OUT}" "\${TARGET}"
 label_blocklist "\${TARGET}"
 ${libDir}/blocker-safesearch --no-restart || echo "[list-update] WARN: SafeSearch refresh failed; keeping previous." >&2
@@ -382,6 +445,7 @@ if systemctl is-active --quiet blocker-resolver.service 2>/dev/null; then
             rm -f "\${SS_TARGET}"
         fi
         systemctl restart blocker-resolver.service || true
+        write_status "failed-restart" "resolver restart failed; previous list restored" "\${PREV_LAST_SUCCESS}"
         exit 1
     fi
     # dnsmasq loads hundreds of thousands of rules after restart; wait until it
@@ -401,6 +465,14 @@ if systemctl is-active --quiet blocker-resolver.service 2>/dev/null; then
     fi
 fi
 
+SUCCESS_TS="$(now_iso)"
+if [[ "\${SOURCE_FAILED}" -gt 0 ]]; then
+    write_status "ok-degraded" "\${SOURCE_FAILED}/\${SOURCE_TOTAL} source(s) failed" "\${SUCCESS_TS}"
+    echo "[list-update] WARN: \${SOURCE_FAILED}/\${SOURCE_TOTAL} source(s) lost (\${FAILED_URLS}); update applied with remaining sources." >&2
+    logger -t blocker-adulte "WARN: list-update applied with \${SOURCE_FAILED}/\${SOURCE_TOTAL} source(s) lost: \${FAILED_URLS}" 2>/dev/null || true
+else
+    write_status "ok" "" "\${SUCCESS_TS}"
+fi
 logger -t blocker-adulte "OK: list-update active (\${COUNT} unique rules)" 2>/dev/null || true
 echo "[list-update] OK: \${COUNT} unique rules active."
 `;
@@ -444,6 +516,18 @@ notify_watchdog() {
     fi
 }
 
+# Section 5: blocker-list-update holds this lock while swapping lists and while
+# dnsmasq loads them. Ignore stale locks older than 15 minutes (crashed update).
+list_update_running() {
+    local lock="/var/lib/blocker-adulte/list-update-in-progress"
+    [[ -e "\${lock}" ]] || return 1
+    local mtime now
+    mtime="$(stat -c %Y "\${lock}" 2>/dev/null || echo 0)"
+    now="$(date +%s 2>/dev/null || echo 0)"
+    [[ "\${mtime}" =~ ^[0-9]+$ && "\${now}" =~ ^[0-9]+$ ]] || return 1
+    [[ "\${mtime}" -gt 0 && $(( now - mtime )) -lt 900 ]]
+}
+
 # Signal readiness for systemd Type=notify (prevents 90s startup timeout & rollback)
 if command -v systemd-notify >/dev/null 2>&1; then
     systemd-notify --ready 2>/dev/null || true
@@ -484,7 +568,10 @@ while true; do
                 res_grace=1
             fi
         fi
-        if [[ "\${res_grace}" -eq 0 ]] && ! dig +short +time=2 +tries=1 @127.0.0.1 dns.google >/dev/null 2>&1; then
+        if list_update_running; then
+            # Let blocker-list-update load the new list; do not restart dnsmasq mid-load.
+            :
+        elif [[ "\${res_grace}" -eq 0 ]] && ! dig +short +time=2 +tries=1 @127.0.0.1 dns.google >/dev/null 2>&1; then
             logger -t blocker-adulte "REPAIR: blocker-resolver.service unresponsive to DNS probe, restarting"
             if ! systemctl restart blocker-resolver.service 2>/dev/null; then
                 logger -t blocker-adulte "ERROR: failed to restart blocker-resolver.service" 2>/dev/null || true
@@ -1791,18 +1878,47 @@ if [[ -e /etc/audit/rules.d/blocker-adulte.rules ]] && command -v auditctl >/dev
 fi
 
 # 8. Blocklist freshness check (20-combined.conf updated automatically by blocker-list-update.timer)
+STATUS_FILE="/var/lib/blocker-adulte/list-update-status"
 COMBINED="/var/lib/blocker-adulte/blocklists/20-combined.conf"
+LAST_OK=""
+if [[ -r "\${STATUS_FILE}" ]]; then
+    status_get() {
+        awk -F'"' -v k="$1" '$1 == k "=" { print $2; exit }' "\${STATUS_FILE}" 2>/dev/null || true
+    }
+    LAST_OK="$(status_get LAST_SUCCESS)"
+    LAST_RESULT="$(status_get LAST_RESULT)"
+    LAST_DETAIL="$(status_get LAST_DETAIL)"
+    LAST_ATTEMPT="$(status_get LAST_ATTEMPT)"
+    SRC_FAILED="$(status_get LAST_SOURCES_FAILED)"
+    SRC_TOTAL="$(status_get LAST_SOURCES_TOTAL)"
+    SRC_FAILED_URLS="$(status_get LAST_FAILED_URLS)"
+    if [[ -n "\${LAST_RESULT}" && "\${LAST_RESULT}" != "ok" && "\${LAST_RESULT}" != "ok-degraded" ]]; then
+        warn "Last list-update failed (\${LAST_RESULT}: \${LAST_DETAIL:-unknown}) at \${LAST_ATTEMPT:-unknown}; last success: \${LAST_OK:-never}"
+    fi
+    if [[ "\${SRC_FAILED:-0}" =~ ^[1-9][0-9]*$ ]]; then
+        warn "List source loss: \${SRC_FAILED}/\${SRC_TOTAL:-?} source(s) failed during update (\${SRC_FAILED_URLS:-unknown}) — check network/URLs"
+    fi
+fi
 if [[ -s "\${COMBINED}" ]]; then
     cnt="$(wc -l < "\${COMBINED}" | tr -d ' ')"
-    age_sec=$(( $(date +%s) - $(stat -c %Y "\${COMBINED}" 2>/dev/null || date +%s) ))
+    comb_mtime="$(stat -c %Y "\${COMBINED}" 2>/dev/null || date +%s)"
+    age_sec=$(( $(date +%s) - comb_mtime ))
     age_h=$(( age_sec / 3600 ))
+    last_date="\${LAST_OK}"
+    if [[ -z "\${last_date}" ]]; then
+        last_date="$(date -u -d "@\${comb_mtime}" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || stat -c %y "\${COMBINED}" 2>/dev/null || echo unknown)"
+    fi
     if [[ "\${age_h}" -le 72 ]]; then
-        ok "Combined blocklist fresh: \${cnt} rules (\${age_h}h old)"
+        ok "Combined blocklist fresh: \${cnt} rules (\${age_h}h old, last success: \${last_date})"
     else
-        warn "Combined blocklist stale (\${age_h}h old, \${cnt} rules) — check blocker-list-update.timer"
+        warn "Combined blocklist stale (\${age_h}h old, \${cnt} rules, last success: \${last_date}) — check blocker-list-update.timer"
     fi
 else
-    warn "Combined blocklist not downloaded yet (base rules active; runs via blocker-list-update.timer)"
+    if [[ -n "\${LAST_OK}" ]]; then
+        warn "Combined blocklist not downloaded yet (base rules active; runs via blocker-list-update.timer; last success: \${LAST_OK})"
+    else
+        warn "Combined blocklist not downloaded yet (base rules active; runs via blocker-list-update.timer)"
+    fi
 fi
 
 echo
