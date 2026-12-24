@@ -140,11 +140,14 @@ Distribution specifics:
 
 Key points:
 
-- **Tamper-evident baseline.** `blocker.conf` and `50-perso.conf` are copied to
-  `/var/lib/blocker-adulte/baseline/` with their SHA-256 hashes.
-  `blocker-audit` and `blocker-selfheal` verify integrity before loading the
-  configuration (falling back to `cmp` if the hash is missing) and restore the
-  baseline after an unauthorized change.
+- **Tamper-evident baseline (not tamper-proof).** `blocker.conf` and
+  `50-perso.conf` are copied to `/var/lib/blocker-adulte/baseline/` with their
+  SHA-256 hashes. `blocker-audit` and `blocker-selfheal` verify integrity before
+  loading the configuration (falling back to `cmp` if the hash is missing) and
+  restore the baseline after an unauthorized change. Root (or anyone with
+  `CAP_DAC_OVERRIDE`/`CAP_LINUX_IMMUTABLE`) can always modify or delete both the
+  configuration and the baseline: these checks make tampering visible and
+  repairable, they are not a cryptographic guarantee against root.
 - **Self-heal.** It re-applies `chattr +i` on protected files and the baseline,
   restores policies when needed, reloads nftables, and restarts inactive units
   (except units explicitly `disabled`/`masked`). It respects the removal flag
@@ -495,4 +498,4 @@ Technical limits:
 
 ## Licence
 
-Public domain / CC0. Personal tool, provided without warranty.
+Public domain / CC0 1.0 Universal — see the [`LICENSE`](LICENSE) file. Personal tool, provided without warranty.

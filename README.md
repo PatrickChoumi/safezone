@@ -143,11 +143,15 @@ Spécificités :
 
 Points importants :
 
-- **Baseline infalsifiable.** `blocker.conf` et `50-perso.conf` sont copiés dans
-  `/var/lib/blocker-adulte/baseline/` avec leur empreinte SHA-256. `blocker-audit`
-  et `blocker-selfheal` vérifient l’intégrité avant de charger la configuration
-  (fallback `cmp` si l’empreinte manque) et restaurent la baseline en cas de
-  modification non autorisée.
+- **Baseline altérable mais vérifiée (pas infalsifiable).** `blocker.conf` et
+  `50-perso.conf` sont copiés dans `/var/lib/blocker-adulte/baseline/` avec leur
+  empreinte SHA-256. `blocker-audit` et `blocker-selfheal` vérifient l’intégrité
+  avant de charger la configuration (fallback `cmp` si l’empreinte manque) et
+  restaurent la baseline en cas de modification non autorisée. Un compte root
+  (ou toute personne disposant de `CAP_DAC_OVERRIDE`/`CAP_LINUX_IMMUTABLE`) peut
+  toujours modifier ou supprimer la configuration *et* sa baseline : ces
+  contrôles rendent une altération visible et réparable, ils ne constituent pas
+  une garantie cryptographique contre root.
 - **Self-heal.** Il réapplique `chattr +i` sur les fichiers protégés et la
   baseline, restaure les policies si besoin, recharge nftables et redémarre les
   unités inactives (sauf celles volontairement `disabled`/`masked`). Il respecte
@@ -508,4 +512,4 @@ Limites techniques :
 
 ## Licence
 
-Domaine public / CC0. Outil personnel, fourni sans garantie.
+Domaine public / CC0 1.0 Universal — voir le fichier [`LICENSE`](LICENSE). Outil personnel, fourni sans garantie.
