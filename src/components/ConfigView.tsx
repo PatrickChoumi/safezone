@@ -246,8 +246,44 @@ export function ConfigView({ lang, config, onChange }: ConfigViewProps) {
                   onChange: (v: boolean) => update({ blockTunnels: v }),
                   titleFr: 'Blocage Tor (v4+v6) et VPN par défaut',
                   titleEn: 'Block Tor (v4+v6) & default VPN ports',
-                  descFr: 'Couvre dizum (x2), maatuska v6, WireGuard, OpenVPN, IPsec, L2TP, PPTP, proxys.',
-                  descEn: 'Covers dizum (x2), maatuska v6, WireGuard, OpenVPN, IPsec, L2TP, PPTP, proxies.',
+                  descFr: 'Couvre dizum (x2), maatuska v6, WireGuard, OpenVPN, L2TP, PPTP et proxys. GRE/ESP/IPsec et 3128/8080 sont réglables ci-dessous.',
+                  descEn: 'Covers dizum (x2), maatuska v6, WireGuard, OpenVPN, L2TP, PPTP and proxies. GRE/ESP/IPsec and 3128/8080 are tunable below.',
+                },
+                {
+                  checked: config.blockWebRtc,
+                  onChange: (v: boolean) => update({ blockWebRtc: v }),
+                  titleFr: 'Bloquer WebRTC dans Firefox (désactive les appels vidéo)',
+                  titleEn: 'Block WebRTC in Firefox (disables video calls)',
+                  descFr: config.blockWebRtc
+                    ? 'Conséquence : media.peerconnection.enabled=false — les appels vidéo dans le navigateur (Meet, Teams web, etc.) ne fonctionnent pas. Décochez pour les autoriser (fuite d’IP possible).'
+                    : 'WebRTC autorisé : les appels vidéo fonctionnent dans le navigateur. Risque : WebRTC peut révéler votre IP locale/publique hors DNS.',
+                  descEn: config.blockWebRtc
+                    ? 'Consequence: media.peerconnection.enabled=false — in-browser video calls (Meet, Teams web, etc.) will not work. Uncheck to allow them (possible IP leak).'
+                    : 'WebRTC allowed: in-browser video calls work. Risk: WebRTC may expose your local/public IP outside DNS filtering.',
+                },
+                {
+                  checked: config.blockPublicProxyPorts,
+                  onChange: (v: boolean) => update({ blockPublicProxyPorts: v }),
+                  titleFr: 'Bloquer les ports proxy publics 3128 et 8080',
+                  titleEn: 'Block public proxy ports 3128 and 8080',
+                  descFr: config.blockPublicProxyPorts
+                    ? 'Conséquence : 3128/8080 fermés (proxys publics bloqués) ; peut gêner le développement local ou un proxy d’entreprise. Les autres ports proxy (1080/8118/9040) restent fermés.'
+                    : '3128 et 8080 ouverts : le développement local et les proxys d’entreprise fonctionnent, mais un proxy public peut contourner le filtrage DNS.',
+                  descEn: config.blockPublicProxyPorts
+                    ? 'Consequence: 3128/8080 closed (public proxies blocked); may hinder local development or corporate proxies. Other proxy ports (1080/8118/9040) stay closed.'
+                    : '3128 and 8080 open: local development and corporate proxies work, but a public proxy can bypass DNS filtering.',
+                },
+                {
+                  checked: config.blockGreEsp,
+                  onChange: (v: boolean) => update({ blockGreEsp: v }),
+                  titleFr: 'Bloquer GRE/ESP et IKE (UDP 500/4500)',
+                  titleEn: 'Block GRE/ESP and IKE (UDP 500/4500)',
+                  descFr: config.blockGreEsp
+                    ? 'Conséquence : les VPN IPsec et tunnels GRE professionnels ne peuvent pas se connecter. WireGuard/OpenVPN/L2TP/PPTP restent bloqués.'
+                    : 'GRE/ESP et IKE (500/4500) ouverts pour les VPN professionnels ; ces tunnels peuvent contourner le filtrage DNS.',
+                  descEn: config.blockGreEsp
+                    ? 'Consequence: professional IPsec VPNs and GRE tunnels cannot connect. WireGuard/OpenVPN/L2TP/PPTP remain blocked.'
+                    : 'GRE/ESP and IKE (500/4500) allowed for professional VPNs; these tunnels can bypass DNS filtering.',
                 },
                 {
                   checked: config.blockTailscalePort,

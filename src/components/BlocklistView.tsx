@@ -261,7 +261,7 @@ export function BlocklistView({
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="reddit.com x.com https://www.tumblr.com/"
+            placeholder={m(lang, 'exemple.com https://www.exemple.org/', 'example.com https://www.example.org/')}
             className="flex-1 rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
           />
           <button

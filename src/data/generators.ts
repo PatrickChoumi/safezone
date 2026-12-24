@@ -76,6 +76,9 @@ export function buildBlockerConf(config: BlockerConfig): string {
     `BLOCKER_SAFESEARCH="${config.safesearch ? 'oui' : 'non'}"`,
     `BLOCKER_BLOCK_NO_SAFESEARCH_ENGINES="${config.blockNoSafeSearchEngines ? 'oui' : 'non'}"`,
     `BLOCKER_BLOCK_TUNNELS="${config.blockTunnels ? 'oui' : 'non'}"`,
+    `BLOCKER_BLOCK_WEBRTC="${config.blockWebRtc ? 'oui' : 'non'}"`,
+    `BLOCKER_BLOCK_PROXY_PORTS="${config.blockPublicProxyPorts ? 'oui' : 'non'}"`,
+    `BLOCKER_BLOCK_GRE_ESP="${config.blockGreEsp ? 'oui' : 'non'}"`,
     `BLOCKER_BLOCK_TAILSCALE_PORT="${config.blockTailscalePort ? 'oui' : 'non'}"`,
     `BLOCKER_BLOCK_IPV6_DNS_STRICT="${config.blockIpv6DnsStrict ? 'oui' : 'non'}"`,
     `BLOCKER_BLOCK_ECH_SVCB="${config.blockEchAndSvcb ? 'oui' : 'non'}"`,
@@ -414,11 +417,32 @@ export function buildNftablesTunnels(config: BlockerConfig): string {
   const tailscaleRule = config.blockTailscalePort
     ? '        udp dport 41641 drop comment "Tailscale / WireGuard mesh default port"\n'
     : '';
+  // 4.9: public proxy ports 3128/8080 and GRE/AH/ESP/IPsec can be allowed explicitly.
+  const proxyOutputRule = config.blockPublicProxyPorts
+    ? '        tcp dport { 1080, 3128, 8080, 8118, 9040 } reject with tcp reset comment "SOCKS / HTTP proxy"'
+    : '        tcp dport { 1080, 8118, 9040 } reject with tcp reset comment "SOCKS / HTTP proxy (3128/8080 allowed)"';
+  const proxyForwardRule = config.blockPublicProxyPorts
+    ? '        tcp dport { 1194, 1723, 9001, 9030, 9050, 9150, 1080, 3128, 8080, 8118, 9040 } reject with tcp reset'
+    : '        tcp dport { 1194, 1723, 9001, 9030, 9050, 9150, 1080, 8118, 9040 } reject with tcp reset';
+  const greEspOutputRules = config.blockGreEsp
+    ? `        udp dport { 500, 4500 } drop comment "IPsec IKE / NAT-T"
+        meta l4proto { esp, ah } drop comment "IPsec ESP / AH"
+        meta l4proto gre drop comment "GRE"
+`
+    : `        # GRE/AH/ESP and IPsec IKE (UDP 500/4500) explicitly allowed by configuration
+`;
+  const greEspForwardUdp = config.blockGreEsp
+    ? '        udp dport { 51820, 1194, 500, 4500, 1701 } drop\n'
+    : '        udp dport { 51820, 1194, 1701 } drop\n';
+  const greEspForwardRules = config.blockGreEsp
+    ? '        meta l4proto { esp, ah, gre } drop\n'
+    : '        # GRE/AH/ESP explicitly allowed by configuration\n';
 
   return `#!/usr/sbin/nft -f
 # blocker-adulte — Tor, VPN & proxy tunnel blocking (Hardened v3 IPv4 + IPv6)
 # Installs to: /etc/nftables/blocker-adulte-tunnels.nft
 # Loaded when BLOCKER_BLOCK_TUNNELS="oui"
+# Options: BLOCKER_BLOCK_PROXY_PORTS (3128/8080), BLOCKER_BLOCK_GRE_ESP (GRE/AH/ESP + IKE)
 
 table inet blocker_adulte_tunnels
 delete table inet blocker_adulte_tunnels
@@ -455,14 +479,11 @@ ${torV6}
         udp dport 51820 drop comment "WireGuard default"
 ${tailscaleRule}        udp dport 1194 drop comment "OpenVPN UDP"
         tcp dport 1194 reject with tcp reset comment "OpenVPN TCP"
-        udp dport { 500, 4500 } drop comment "IPsec IKE / NAT-T"
-        meta l4proto { esp, ah } drop comment "IPsec ESP / AH"
-        udp dport 1701 drop comment "L2TP"
+${greEspOutputRules}        udp dport 1701 drop comment "L2TP"
         tcp dport 1723 reject with tcp reset comment "PPTP"
-        meta l4proto gre drop comment "GRE"
 
         # Public SOCKS / HTTP proxy ports
-        tcp dport { 1080, 3128, 8080, 8118, 9040 } reject with tcp reset comment "SOCKS / HTTP proxy"
+${proxyOutputRule}
     }
 
     chain forward {
@@ -474,10 +495,8 @@ ${tailscaleRule}        udp dport 1194 drop comment "OpenVPN UDP"
         ip daddr @tor_autorites_v4 drop
         meta l4proto tcp ip6 daddr @tor_autorites_v6 reject with tcp reset
         ip6 daddr @tor_autorites_v6 drop
-        udp dport { 51820, 1194, 500, 4500, 1701 } drop
-${tailscaleRule}        tcp dport { 1194, 1723, 9001, 9030, 9050, 9150, 1080, 3128, 8080, 8118, 9040 } reject with tcp reset
-        meta l4proto { esp, ah, gre } drop
-    }
+${greEspForwardUdp}${tailscaleRule}${proxyForwardRule}
+${greEspForwardRules}    }
 }`;
 }
 
@@ -485,7 +504,8 @@ export function buildFirefoxPolicy(config: BlockerConfig): string {
   const prefs: Record<string, { Value: boolean | number; Status: 'locked' }> = {
     'network.trr.mode': { Value: 5, Status: 'locked' },
     'network.dns.disablePrefetch': { Value: true, Status: 'locked' },
-    'media.peerconnection.enabled': { Value: false, Status: 'locked' },
+    // 4.9: explicit WebRTC choice — blocking it breaks browser video calls.
+    'media.peerconnection.enabled': { Value: !config.blockWebRtc, Status: 'locked' },
   };
   if (config.blockEchAndSvcb) {
     prefs['network.dns.echconfig.enabled'] = { Value: false, Status: 'locked' };

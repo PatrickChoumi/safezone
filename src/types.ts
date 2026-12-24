@@ -34,6 +34,9 @@ export interface BlockerConfig {
   safesearch: boolean;
   blockNoSafeSearchEngines: boolean; // Yandex, Brave Search
   blockTunnels: boolean;
+  blockWebRtc: boolean; // true = disable Firefox WebRTC (breaks browser video calls)
+  blockPublicProxyPorts: boolean; // true = block public 3128/8080 proxy ports
+  blockGreEsp: boolean; // true = block GRE/AH/ESP + IPsec IKE (UDP 500/4500)
   blockTailscalePort: boolean; // optional 41641/udp
   blockIpv6DnsStrict: boolean; // drop IPv6 DNS & enforce symmetric IPv6 filter
   blockEchAndSvcb: boolean; // filter-rr=64, 65 + browser ECH off

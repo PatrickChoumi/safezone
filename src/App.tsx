@@ -11,9 +11,11 @@ import {
 import type { BlockerConfig, Lang, NavTab, RepairLogEntry, UninstallState } from './types';
 import {
   DEFAULT_CONFIG,
+  DEFAULT_PERSONAL_DOMAINS,
   INITIAL_UNINSTALL_STATE,
   generateToken,
   m,
+  migrateLegacyPersonalDomains,
 } from './data/repoData';
 import { StatusView } from './components/StatusView';
 import { BlocklistView } from './components/BlocklistView';
@@ -66,8 +68,8 @@ function loadState(): PersistedState {
           browsers: { ...DEFAULT_CONFIG.browsers, ...(parsed.config?.browsers ?? {}) },
         },
         personalDomains: Array.isArray(parsed.personalDomains)
-          ? parsed.personalDomains
-          : ['reddit.com', 'redd.it', 'x.com', 'twitter.com', 'tumblr.com'],
+          ? migrateLegacyPersonalDomains(parsed.personalDomains)
+          : [...DEFAULT_PERSONAL_DOMAINS],
         uninstall: { ...INITIAL_UNINSTALL_STATE, ...(parsed.uninstall ?? {}) },
         repairLog: Array.isArray(parsed.repairLog) ? parsed.repairLog : DEFAULT_REPAIR_LOG,
       };
@@ -78,7 +80,7 @@ function loadState(): PersistedState {
   return {
     lang: 'fr',
     config: DEFAULT_CONFIG,
-    personalDomains: ['reddit.com', 'redd.it', 'x.com', 'twitter.com', 'tumblr.com'],
+    personalDomains: [...DEFAULT_PERSONAL_DOMAINS],
     uninstall: INITIAL_UNINSTALL_STATE,
     repairLog: DEFAULT_REPAIR_LOG,
   };

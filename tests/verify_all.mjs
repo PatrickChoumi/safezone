@@ -616,6 +616,88 @@ section('3. Edge-case config matrix');
   assert(fAtom.some((f) => f.id === 'atomic-hosts-lock'), 'audit flags forced chattr +i on atomic');
   const fQuic = ev.evaluateHardeningAudit({ ...rp.DEFAULT_CONFIG, blockQuicGlobal: false }, PERSONAL);
   assert(fQuic.some((f) => f.id === 'quic-open'), 'audit flags QUIC open');
+
+  // 4.9: explicit tunable side effects — WebRTC, public proxy ports 3128/8080, GRE/ESP + IKE, empty personal list
+  const ffBlocked = JSON.parse(gn.buildFirefoxPolicy(rp.DEFAULT_CONFIG));
+  assert(
+    ffBlocked.policies.Preferences['media.peerconnection.enabled'].Value === false,
+    'default Firefox policy blocks WebRTC'
+  );
+  const ffAllowed = JSON.parse(
+    gn.buildFirefoxPolicy({ ...rp.DEFAULT_CONFIG, blockWebRtc: false })
+  );
+  assert(
+    ffAllowed.policies.Preferences['media.peerconnection.enabled'].Value === true,
+    'Firefox policy allows WebRTC when blockWebRtc is disabled'
+  );
+  const nftDefault = gn.buildNftablesTunnels(rp.DEFAULT_CONFIG);
+  validateNftRuleset('tunnels-default-4.9', nftDefault);
+  assert(
+    nftDefault.includes('tcp dport { 1080, 3128, 8080, 8118, 9040 }') &&
+      nftDefault.includes('udp dport { 500, 4500 } drop') &&
+      nftDefault.includes('meta l4proto { esp, ah, gre } drop'),
+    'default tunnels rules keep 3128/8080 and GRE/ESP/IKE blocked'
+  );
+  const nftOpen = gn.buildNftablesTunnels({
+    ...rp.DEFAULT_CONFIG,
+    blockPublicProxyPorts: false,
+    blockGreEsp: false,
+  });
+  validateNftRuleset('tunnels-open-ports-4.9', nftOpen);
+  assert(
+    nftOpen.includes('tcp dport { 1080, 8118, 9040 }') &&
+      !/tcp dport \{[^}]*\b(3128|8080)\b/.test(nftOpen),
+    'tunnels rules allow public proxy ports 3128/8080 when blockPublicProxyPorts is disabled'
+  );
+  assert(
+    !nftOpen.includes('udp dport { 500, 4500 } drop') &&
+      !nftOpen.includes('meta l4proto { esp, ah } drop') &&
+      !nftOpen.includes('meta l4proto gre drop') &&
+      !nftOpen.includes('meta l4proto { esp, ah, gre } drop'),
+    'tunnels rules allow GRE/AH/ESP and IKE (500/4500) when blockGreEsp is disabled'
+  );
+  assert(
+    nftOpen.includes('udp dport 51820 drop') && nftOpen.includes('udp dport 1194 drop'),
+    'disabling GRE/ESP keeps WireGuard/OpenVPN default blocks'
+  );
+  const conf49 = gn.buildBlockerConf({
+    ...rp.DEFAULT_CONFIG,
+    blockWebRtc: false,
+    blockPublicProxyPorts: false,
+    blockGreEsp: false,
+  });
+  assert(
+    conf49.includes('BLOCKER_BLOCK_WEBRTC="non"') &&
+      conf49.includes('BLOCKER_BLOCK_PROXY_PORTS="non"') &&
+      conf49.includes('BLOCKER_BLOCK_GRE_ESP="non"'),
+    'buildBlockerConf emits explicit WebRTC/proxy/GRE-ESP choices'
+  );
+  const fDefault49 = ev.evaluateHardeningAudit(rp.DEFAULT_CONFIG, PERSONAL);
+  assert(
+    fDefault49.some((f) => f.id === 'webrtc-blocked') &&
+      fDefault49.some((f) => f.id === 'proxy-ports-blocked') &&
+      fDefault49.some((f) => f.id === 'gre-esp-blocked'),
+    'audit displays the consequence of restrictive default choices'
+  );
+  const fOpen49 = ev.evaluateHardeningAudit(
+    { ...rp.DEFAULT_CONFIG, blockWebRtc: false, blockPublicProxyPorts: false, blockGreEsp: false },
+    PERSONAL
+  );
+  assert(
+    fOpen49.some((f) => f.id === 'webrtc-allowed') &&
+      fOpen49.some((f) => f.id === 'proxy-ports-open') &&
+      fOpen49.some((f) => f.id === 'gre-esp-open'),
+    'audit displays the consequence of opened options'
+  );
+  assert(rp.DEFAULT_PERSONAL_DOMAINS.length === 0, 'default personal blocklist is empty');
+  assert(
+    rp.migrateLegacyPersonalDomains([...rp.LEGACY_DEFAULT_PERSONAL_DOMAINS]).length === 0,
+    'legacy pre-filled Reddit/X/Tumblr personal list migrates to empty'
+  );
+  assert(
+    rp.migrateLegacyPersonalDomains(['example.org']).join(',') === 'example.org',
+    'user-chosen personal domains are preserved during migration'
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -790,36 +872,96 @@ for (const prof of PROFILES) {
   assert(fs.existsSync(path.join(sbox, 'selfheal_called')), 'blocker-os-upgrade invokes self-heal on exit trap');
 }
 
-// 4f. blocker-lockdown-user full anti-lockout matrix
+// 4f. blocker-lockdown-user full anti-lockout & privilege-split matrix (4.8)
 {
   const sbox = path.join(tmp, 'lock-sbox');
   const mockBin = path.join(sbox, 'bin');
+  const groupsDir = path.join(sbox, 'groups');
+  const etcDir = path.join(sbox, 'etc');
+  const sudoersDir = path.join(etcDir, 'sudoers.d');
+  const stateDir = path.join(sbox, 'state');
   fs.mkdirSync(mockBin, { recursive: true });
+  fs.mkdirSync(groupsDir, { recursive: true });
+  fs.mkdirSync(sudoersDir, { recursive: true });
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.writeFileSync(path.join(etcDir, 'sudoers'), '# main sudoers\nroot ALL=(ALL:ALL) ALL\n');
+  const groupMembership = {
+    guardian: 'guardian wheel',
+    lockedadmin: 'lockedadmin wheel',
+    alice: 'alice wheel sudo docker lxd',
+    nosudo: 'nosudo users',
+  };
+  for (const [user, groups] of Object.entries(groupMembership)) {
+    fs.writeFileSync(path.join(groupsDir, user), groups);
+  }
   const logFile = path.join(sbox, 'gpasswd.log');
+  fs.writeFileSync(logFile, '');
+  const rootLockedFile = path.join(sbox, 'root-locked');
   writeExec(
     path.join(mockBin, 'id'),
     `#!/usr/bin/env bash
 if [[ "$1" == "-nG" ]]; then
-  case "$2" in
-    guardian|lockedadmin) echo "$2 wheel" ;;
-    alice) echo "alice wheel" ;;
-    nosudo) echo "nosudo users" ;;
-    *) exit 1 ;;
-  esac
+  [[ -f "${groupsDir}/$2" ]] || exit 1
+  cat "${groupsDir}/$2"
   exit 0
 fi
-case "$1" in
-  guardian|lockedadmin|alice|nosudo) exit 0 ;;
-  *) exit 1 ;;
-esac
+if [[ "$1" == "-u" ]]; then echo 0; exit 0; fi
+[[ -f "${groupsDir}/$1" ]] && exit 0
+exit 1
 `
   );
-  writeExec(path.join(mockBin, 'getent'), '#!/usr/bin/env bash\n[[ "$2" == "wheel" || "$2" == "sudo" ]] && exit 0\nexit 2\n');
-  writeExec(path.join(mockBin, 'passwd'), `#!/usr/bin/env bash\n[[ "$2" == "lockedadmin" ]] && echo "lockedadmin L 2026-01-01" || echo "$2 P 2026-01-01"\n`);
-  writeExec(path.join(mockBin, 'gpasswd'), `#!/usr/bin/env bash\necho "$*" >> "${logFile}"\nexit 0\n`);
+  writeExec(
+    path.join(mockBin, 'getent'),
+    `#!/usr/bin/env bash
+if [[ "$1" == "group" ]]; then
+  for g in "\${@:2}"; do
+    case "$g" in
+      wheel|sudo|docker|lxd) echo "$g:x:100:$g" ;;
+    esac
+  done
+  exit 0
+fi
+exit 2
+`
+  );
+  writeExec(
+    path.join(mockBin, 'passwd'),
+    `#!/usr/bin/env bash
+if [[ "$1" == "-S" ]]; then
+  case "$2" in
+    lockedadmin) echo "lockedadmin L 2026-01-01"; exit 0 ;;
+    root) if [[ -f "${rootLockedFile}" ]]; then echo "root L 2026-01-01"; else echo "root P 2026-01-01"; fi; exit 0 ;;
+    *) echo "$2 P 2026-01-01"; exit 0 ;;
+  esac
+fi
+if [[ "$1" == "-l" && "$2" == "root" ]]; then touch "${rootLockedFile}"; exit 0; fi
+exit 1
+`
+  );
+  writeExec(
+    path.join(mockBin, 'gpasswd'),
+    `#!/usr/bin/env bash
+echo "$*" >> "${logFile}"
+if [[ "$1" == "-d" && -n "$2" && -n "$3" ]]; then
+  f="${groupsDir}/$2"
+  [[ -f "$f" ]] || exit 1
+  tr ' ' '\\n' < "$f" | grep -vx "$3" | tr '\\n' ' ' | sed 's/ *$//' > "$f.tmp"
+  mv "$f.tmp" "$f"
+fi
+exit 0
+`
+  );
+  writeExec(
+    path.join(mockBin, 'visudo'),
+    `#!/usr/bin/env bash
+grep -q '!ALL' "$2"
+`
+  );
   const patched = bg
     .buildLockdownUserScript(false)
-    .replace('[[ "$(id -u)" -eq 0 ]] || { echo "Run as root (sudo)." >&2; exit 1; }', '# bypass root');
+    .replace('[[ "$(id -u)" -eq 0 ]] || { echo "Run as root (sudo)." >&2; exit 1; }', '# bypass root')
+    .replace('ETC_DIR="/etc"', `ETC_DIR="${etcDir}"`)
+    .replace('STATE_DIR="/var/lib/blocker-adulte"', `STATE_DIR="${stateDir}"`);
   const f = writeExec(path.join(sbox, 'lockdown.sh'), patched);
   const env = { ...process.env, PATH: `${mockBin}:${process.env.PATH}` };
 
@@ -828,10 +970,81 @@ esac
   assert(spawnSync('bash', [f, 'ghost', 'alice'], { env, encoding: 'utf8' }).status === 1, 'lockdown-user rejects missing admin');
   assert(spawnSync('bash', [f, 'nosudo', 'alice'], { env, encoding: 'utf8' }).status === 1, 'lockdown-user aborts if admin lacks sudo/wheel');
   assert(spawnSync('bash', [f, 'lockedadmin', 'alice'], { env, encoding: 'utf8' }).status === 1, 'lockdown-user aborts if admin password is locked');
+  assert(spawnSync('bash', [f, 'root', 'alice'], { env, encoding: 'utf8' }).status === 1, 'lockdown-user rejects root as daily account');
+
+  // Explicit sudoers.d rule for the daily account must abort the lockdown
+  const explicitRule = path.join(sudoersDir, '10-alice-dev');
+  fs.writeFileSync(explicitRule, 'alice ALL=(ALL) NOPASSWD: ALL\n');
+  const rExplicit = spawnSync('bash', [f, 'guardian', 'alice'], { env, encoding: 'utf8' });
+  assert(
+    rExplicit.status === 1 && rExplicit.stderr.includes('explicit sudoers rule') && rExplicit.stderr.includes('10-alice-dev'),
+    'lockdown-user refuses explicit sudoers.d rule granting daily user privileges'
+  );
+  assert(
+    fs.readFileSync(path.join(groupsDir, 'alice'), 'utf8').includes('wheel'),
+    'lockdown-user leaves groups untouched when explicit sudoers rule is present'
+  );
+  fs.rmSync(explicitRule);
+  fs.writeFileSync(path.join(etcDir, 'sudoers'), '# main sudoers\n# alice is mentioned only in a comment\nroot ALL=(ALL:ALL) ALL\n');
+
   const okRun = spawnSync('bash', [f, 'guardian', 'alice'], { env, encoding: 'utf8' });
-  assert(okRun.status === 0, 'lockdown-user succeeds with valid guardian admin');
+  assert(okRun.status === 0, `lockdown-user succeeds with valid guardian admin (${okRun.stderr})`);
   const gpLog = fs.readFileSync(logFile, 'utf8');
-  assert(gpLog.includes('-d alice wheel') && !gpLog.includes('guardian'), 'lockdown-user removes alice only, never guardian');
+  assert(
+    ['sudo', 'wheel', 'docker', 'lxd'].every((g) => gpLog.includes(`-d alice ${g}`)) && !gpLog.includes('guardian'),
+    'lockdown-user removes alice from sudo/wheel/docker/lxd only, never guardian'
+  );
+  const aliceGroups = fs.readFileSync(path.join(groupsDir, 'alice'), 'utf8');
+  assert(
+    !/\b(sudo|wheel|docker|lxd)\b/.test(aliceGroups),
+    'lockdown-user removes daily account from all root-equivalent groups'
+  );
+  assert(fs.existsSync(rootLockedFile), 'lockdown-user locks the root password');
+  const denyDropin = path.join(sudoersDir, 'zz-blocker-deny-alice');
+  assert(
+    fs.existsSync(denyDropin) && fs.readFileSync(denyDropin, 'utf8').includes('alice ALL=(ALL:ALL) !ALL'),
+    'lockdown-user installs validated sudoers deny drop-in for daily user'
+  );
+  const polkitRule = path.join(etcDir, 'polkit-1', 'rules.d', '49-blocker-deny-alice.rules');
+  assert(
+    fs.existsSync(polkitRule) &&
+      fs.readFileSync(polkitRule, 'utf8').includes('subject.user !== "alice"') &&
+      fs.readFileSync(polkitRule, 'utf8').includes('polkit.Result.NO'),
+    'lockdown-user installs polkit deny rule for admin-auth escalation'
+  );
+  const lockdownStateFile = path.join(stateDir, 'lockdown-state');
+  const lockdownState = fs.existsSync(lockdownStateFile)
+    ? fs.readFileSync(lockdownStateFile, 'utf8')
+    : '';
+  assert(
+    lockdownState.includes('LOCKDOWN_DAILY="alice"') &&
+      lockdownState.includes('LOCKDOWN_ADMIN="guardian"') &&
+      lockdownState.includes('LOCKDOWN_ROOT_PASSWORD="locked"'),
+    'lockdown-user records applied lockdown state'
+  );
+  assert(
+    fs.existsSync(lockdownStateFile) && (fs.statSync(lockdownStateFile).mode & 0o777) === 0o600,
+    'lockdown-user writes state file root-only (0600)'
+  );
+  // Idempotent re-run
+  const rerun = spawnSync('bash', [f, 'guardian', 'alice'], { env, encoding: 'utf8' });
+  assert(rerun.status === 0, 'lockdown-user is idempotent on an already locked daily account');
+
+  const inst = bg.buildSelfContainedInstaller(rp.DEFAULT_CONFIG, []);
+  assert(
+    inst.includes('Optional: two-account privilege separation') &&
+      inst.includes('Configure daily account lockdown now?') &&
+      inst.includes('sudoers/docker/lxd/polkit/root-pw lockdown'),
+    'installer proposes the two-account lockdown step in the installation flow'
+  );
+  const auditSrc = bg.buildAuditScript(false);
+  assert(
+    auditSrc.includes('Root password is locked') &&
+      auditSrc.includes('lockdown-state') &&
+      auditSrc.includes('polkit admin-auth deny rule present') &&
+      auditSrc.includes('sudoers deny drop-in present'),
+    'blocker-audit verifies lockdown state (groups, sudoers, polkit, root password)'
+  );
 }
 
 // 4g. blocker-uninstall complete gate + token lifecycle test
@@ -1080,6 +1293,102 @@ echo '0.0.0.0'
     'blocker-audit fails when blocker.conf is not root-only (0600)'
   );
   writeMockStat(mockBin);
+
+  // 4.8: blocker-audit verifies applied two-account lockdown (groups, sudoers, polkit, root password)
+  {
+    const lockEtc = path.join(sbox, 'lock-etc');
+    const lockSudoers = path.join(lockEtc, 'sudoers');
+    const lockSudoersD = path.join(lockEtc, 'sudoers.d');
+    const lockPolkitD = path.join(lockEtc, 'polkit-1', 'rules.d');
+    fs.mkdirSync(lockSudoersD, { recursive: true });
+    fs.mkdirSync(lockPolkitD, { recursive: true });
+    fs.writeFileSync(lockSudoers, '# main sudoers\nroot ALL=(ALL:ALL) ALL\n');
+    const lockState = path.join(sbox, 'lockdown-state');
+    fs.writeFileSync(lockState, 'LOCKDOWN_DAILY="alice"\nLOCKDOWN_ADMIN="guardian"\n');
+    fs.writeFileSync(path.join(lockSudoersD, 'zz-blocker-deny-alice'), 'alice ALL=(ALL:ALL) !ALL\n');
+    fs.writeFileSync(path.join(lockPolkitD, '49-blocker-deny-alice.rules'), '// deny rule\n');
+    const aliceGroups = path.join(sbox, 'alice-groups');
+    fs.writeFileSync(aliceGroups, 'alice users\n');
+    const rootState = path.join(sbox, 'root-locked-audit');
+    fs.writeFileSync(rootState, 'locked\n');
+    writeExec(
+      path.join(mockBin, 'id'),
+      `#!/usr/bin/env bash
+if [[ "$1" == "-nG" && "$2" == "alice" ]]; then cat "${aliceGroups}"; exit 0; fi
+if [[ "$1" == "alice" ]]; then exit 0; fi
+exec /usr/bin/id "$@"
+`
+    );
+    writeExec(
+      path.join(mockBin, 'getent'),
+      `#!/usr/bin/env bash
+if [[ "$1" == "group" ]]; then
+  for g in "\${@:2}"; do
+    case "$g" in
+      wheel) echo "wheel:x:10:guardian" ;;
+    esac
+  done
+  exit 0
+fi
+exec /usr/bin/getent "$@"
+`
+    );
+    writeExec(
+      path.join(mockBin, 'passwd'),
+      `#!/usr/bin/env bash
+if [[ "$1" == "-S" && "$2" == "root" ]]; then
+  if [[ -f "${rootState}" ]]; then echo "root L 2026-01-01"; else echo "root P 2026-01-01"; fi
+  exit 0
+fi
+exec /usr/bin/passwd "$@"
+`
+    );
+    const lockAudit = writeExec(
+      path.join(sbox, 'audit-lock.sh'),
+      fs
+        .readFileSync(fOk, 'utf8')
+        .replaceAll('/etc/sudoers', lockSudoers)
+        .replaceAll('/etc/polkit-1/rules.d', lockPolkitD)
+        .replaceAll('/var/lib/blocker-adulte/lockdown-state', lockState)
+    );
+    const runLockAudit = () =>
+      spawnSync('bash', [lockAudit], {
+        env: { ...process.env, PATH: `${mockBin}:${process.env.PATH}` },
+        encoding: 'utf8',
+      });
+    let rLock = runLockAudit();
+    assert(
+      rLock.status === 0 &&
+        rLock.stdout.includes("Daily user 'alice' removed from sudo/wheel/docker/lxd") &&
+        rLock.stdout.includes('sudoers deny drop-in present') &&
+        rLock.stdout.includes('polkit admin-auth deny rule present') &&
+        rLock.stdout.includes('Lockdown root password remains locked'),
+      'blocker-audit passes applied lockdown verification'
+    );
+    fs.writeFileSync(aliceGroups, 'alice users wheel\n');
+    rLock = runLockAudit();
+    assert(
+      rLock.status === 1 && rLock.stdout.includes("Daily user 'alice' still member of: wheel"),
+      'blocker-audit fails when daily user is still in a privileged group'
+    );
+    fs.writeFileSync(aliceGroups, 'alice users\n');
+    fs.writeFileSync(lockSudoers, 'alice ALL=(ALL) ALL\n');
+    rLock = runLockAudit();
+    assert(
+      rLock.status === 1 && rLock.stdout.includes("Explicit sudoers rule(s) still grant 'alice'"),
+      'blocker-audit fails when explicit sudoers rule grants daily user privileges'
+    );
+    fs.writeFileSync(lockSudoers, '# main sudoers\nroot ALL=(ALL:ALL) ALL\n');
+    fs.rmSync(rootState);
+    rLock = runLockAudit();
+    assert(
+      rLock.status === 1 && rLock.stdout.includes('Lockdown active but root password is not locked'),
+      'blocker-audit fails when root password is unlocked while lockdown is active'
+    );
+    fs.rmSync(path.join(mockBin, 'id'));
+    fs.rmSync(path.join(mockBin, 'getent'));
+    fs.rmSync(path.join(mockBin, 'passwd'));
+  }
 
   // Tamper baseline & unmanaged browser/Tor launcher detection
   const tamperConf = path.join(sbox, 'tampered.conf');

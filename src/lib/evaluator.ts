@@ -266,6 +266,65 @@ export function evaluateHardeningAudit(
     });
   }
 
+  // 4.9: surface the explicit side effects of each tunable choice.
+  if (config.blockWebRtc) {
+    findings.push({
+      id: 'webrtc-blocked',
+      severity: 'warning',
+      titleFr: 'WebRTC bloqué dans Firefox : appels vidéo navigateur indisponibles',
+      titleEn: 'WebRTC blocked in Firefox: in-browser video calls unavailable',
+      detailFr: 'media.peerconnection.enabled=false. Décochez « Bloquer WebRTC » pour utiliser Meet/Teams web (fuite d’IP possible).',
+      detailEn: 'media.peerconnection.enabled=false. Uncheck "Block WebRTC" to use Meet/Teams web (possible IP leak).',
+    });
+  } else {
+    findings.push({
+      id: 'webrtc-allowed',
+      severity: 'warning',
+      titleFr: 'WebRTC autorisé : appels vidéo possibles, fuite d’IP potentielle',
+      titleEn: 'WebRTC allowed: video calls work, potential IP leak',
+      detailFr: 'WebRTC peut révéler l’IP locale/publique hors filtrage DNS ; gardez-le bloqué si aucun appel navigateur n’est nécessaire.',
+      detailEn: 'WebRTC may expose local/public IP outside DNS filtering; keep it blocked if browser calls are unnecessary.',
+    });
+  }
+  if (config.blockPublicProxyPorts) {
+    findings.push({
+      id: 'proxy-ports-blocked',
+      severity: 'warning',
+      titleFr: 'Ports proxy publics 3128 et 8080 bloqués',
+      titleEn: 'Public proxy ports 3128 and 8080 blocked',
+      detailFr: 'Choisi par défaut contre les proxys publics ; décochez si le développement local ou un proxy d’entreprise en a besoin.',
+      detailEn: 'Default choice against public proxies; uncheck if local development or a corporate proxy needs them.',
+    });
+  } else {
+    findings.push({
+      id: 'proxy-ports-open',
+      severity: 'warning',
+      titleFr: 'Ports proxy publics 3128 et 8080 autorisés',
+      titleEn: 'Public proxy ports 3128 and 8080 allowed',
+      detailFr: 'Un proxy HTTP public sur 3128/8080 peut contourner le filtrage DNS ; gardez ces ports bloqués si inutiles.',
+      detailEn: 'A public HTTP proxy on 3128/8080 can bypass DNS filtering; keep these ports blocked if unused.',
+    });
+  }
+  if (config.blockGreEsp) {
+    findings.push({
+      id: 'gre-esp-blocked',
+      severity: 'warning',
+      titleFr: 'GRE/ESP et IKE (UDP 500/4500) bloqués',
+      titleEn: 'GRE/ESP and IKE (UDP 500/4500) blocked',
+      detailFr: 'Les VPN IPsec et tunnels GRE professionnels ne se connecteront pas ; décochez si un VPN d’entreprise en dépend.',
+      detailEn: 'Professional IPsec VPNs and GRE tunnels cannot connect; uncheck if a corporate VPN depends on them.',
+    });
+  } else {
+    findings.push({
+      id: 'gre-esp-open',
+      severity: 'warning',
+      titleFr: 'GRE/ESP et IKE (UDP 500/4500) autorisés',
+      titleEn: 'GRE/ESP and IKE (UDP 500/4500) allowed',
+      detailFr: 'Les VPN IPsec/GRE peuvent contourner le filtrage DNS ; à réserver aux VPN professionnels maîtrisés.',
+      detailEn: 'IPsec/GRE VPNs can bypass DNS filtering; reserve this for trusted corporate VPNs.',
+    });
+  }
+
   if (!config.safesearch) {
     findings.push({
       id: 'safesearch-off',
@@ -336,10 +395,10 @@ export function evaluateHardeningAudit(
     findings.push({
       id: 'no-social-blocks',
       severity: 'warning',
-      titleFr: 'Liste personnelle vide (Reddit / X / Tumblr accessibles)',
-      titleEn: 'Personal blocklist empty (Reddit / X / Tumblr reachable)',
-      detailFr: 'Le DNS ne filtre pas les chemins URL ; ajoutez les plateformes mixtes à risque dans Listes.',
-      detailEn: 'DNS cannot filter URL paths; add high-risk mixed platforms in Blocklists.',
+      titleFr: 'Liste personnelle vide (choix par défaut) : Reddit / X / Tumblr accessibles',
+      titleEn: 'Personal blocklist empty (default choice): Reddit / X / Tumblr reachable',
+      detailFr: 'Le DNS ne filtre pas les chemins URL ; ajoutez explicitement les plateformes mixtes à risque dans Listes si nécessaire.',
+      detailEn: 'DNS cannot filter URL paths; explicitly add high-risk mixed platforms in Blocklists if needed.',
     });
   }
 

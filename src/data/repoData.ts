@@ -104,6 +104,28 @@ export const RISK_PLATFORM_PRESETS: RiskPlatformPreset[] = [
   },
 ];
 
+// 4.9: the personal blocklist starts empty (no surprise social-platform block).
+// Older console versions pre-filled these domains; migrate that legacy default to [].
+export const DEFAULT_PERSONAL_DOMAINS: string[] = [];
+export const LEGACY_DEFAULT_PERSONAL_DOMAINS = [
+  'reddit.com',
+  'redd.it',
+  'x.com',
+  'twitter.com',
+  'tumblr.com',
+];
+
+export function migrateLegacyPersonalDomains(list: string[]): string[] {
+  const normalized = list.map((d) => d.trim().toLowerCase());
+  if (
+    normalized.length === LEGACY_DEFAULT_PERSONAL_DOMAINS.length &&
+    LEGACY_DEFAULT_PERSONAL_DOMAINS.every((d) => normalized.includes(d))
+  ) {
+    return [...DEFAULT_PERSONAL_DOMAINS];
+  }
+  return list;
+}
+
 export const DEFAULT_CONFIG: BlockerConfig = {
   lang: 'auto',
   profile: 'strict',
@@ -114,6 +136,9 @@ export const DEFAULT_CONFIG: BlockerConfig = {
   safesearch: true,
   blockNoSafeSearchEngines: true,
   blockTunnels: true,
+  blockWebRtc: true,
+  blockPublicProxyPorts: true,
+  blockGreEsp: true,
   blockTailscalePort: false,
   blockIpv6DnsStrict: true,
   blockEchAndSvcb: true,
@@ -148,6 +173,9 @@ export function applyStrictnessProfile(
       safesearch: true,
       blockNoSafeSearchEngines: false,
       blockTunnels: true,
+      blockWebRtc: true,
+      blockPublicProxyPorts: true,
+      blockGreEsp: true,
       blockTailscalePort: false,
       blockIpv6DnsStrict: true,
       blockEchAndSvcb: true,
@@ -164,6 +192,9 @@ export function applyStrictnessProfile(
       safesearch: true,
       blockNoSafeSearchEngines: true,
       blockTunnels: true,
+      blockWebRtc: true,
+      blockPublicProxyPorts: true,
+      blockGreEsp: true,
       blockTailscalePort: false,
       blockIpv6DnsStrict: true,
       blockEchAndSvcb: true,
@@ -183,6 +214,9 @@ export function applyStrictnessProfile(
     safesearch: true,
     blockNoSafeSearchEngines: true,
     blockTunnels: true,
+    blockWebRtc: true,
+    blockPublicProxyPorts: true,
+    blockGreEsp: true,
     blockTailscalePort: true,
     blockIpv6DnsStrict: true,
     blockEchAndSvcb: true,
