@@ -221,7 +221,8 @@ check_virtual_dns() {
         fail "${tag}: forwarded alternate DNS port (1053) NOT hijacked (ans=${ans:-empty})"
     fi
 
-    if nft list table ip blocker_adulte_nat 2>/dev/null | grep -q 'chain prerouting'; then
+    nat_rules="$(nft list table ip blocker_adulte_nat 2>/dev/null || true)"
+    if grep -q 'chain prerouting' <<< "${nat_rules}"; then
         pass "${tag}: ip blocker_adulte_nat exposes prerouting chain"
     else
         fail "${tag}: ip blocker_adulte_nat prerouting chain missing"
