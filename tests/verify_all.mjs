@@ -473,7 +473,7 @@ for (const fam of FAMILIES) {
           assert(file.content.includes(`${expectedSbin}/blocker-uninstall`), `${tag}: watches ${expectedSbin}/blocker-uninstall`);
         }
       } else if (file.target === '/etc/dnsmasq.d/blocker-adulte.conf') {
-        for (const req of ['no-resolv', 'no-poll', 'listen-address=127.0.0.1', 'port=53', 'bind-interfaces', 'user=blocker-adulte', 'pid-file=/run/dnsmasq-blocker-adulte.pid', 'stop-dns-rebind', 'filter-rr=65']) {
+        for (const req of ['no-resolv', 'no-poll', 'listen-address=127.0.0.1', 'port=53', 'bind-dynamic', 'interface=docker*', 'interface=br-*', 'user=blocker-adulte', 'pid-file=/run/dnsmasq-blocker-adulte.pid', 'stop-dns-rebind', 'filter-rr=65']) {
           assert(file.content.includes(req), `${tag}: contains ${req}`);
         }
         if (cfg.blockEchAndSvcb) {
@@ -915,7 +915,7 @@ esac
     path.join(mockBin, 'nft'),
     `#!/usr/bin/env bash
 case "$*" in
-  *"ip blocker_adulte_nat"*) echo 'table ip blocker_adulte_nat { chain output { meta l4proto { tcp, udp } th dport 53 redirect to :53; } }' ;;
+  *"ip blocker_adulte_nat"*) echo 'table ip blocker_adulte_nat { chain output { meta l4proto { tcp, udp } th dport 53 redirect to :53; } chain prerouting { iifname != "veth*" iifname != "virbr*" return; meta l4proto { tcp, udp } th dport 53 redirect to :53; } }' ;;
   *"inet blocker_adulte_tunnels"*) echo 'table inet blocker_adulte_tunnels { chain output { udp dport 51820 drop; } }' ;;
   *"inet blocker_adulte"*) echo 'table inet blocker_adulte { chain output { tcp dport 853 reject with tcp reset; } }' ;;
 esac
@@ -2338,7 +2338,7 @@ exit 0
       path.join(mbin, 'nft'),
       `#!/usr/bin/env bash
 case "$*" in
-  *"ip blocker_adulte_nat"*) echo 'table ip blocker_adulte_nat { chain output { meta l4proto { tcp, udp } th dport 53 redirect to :53; } }' ;;
+  *"ip blocker_adulte_nat"*) echo 'table ip blocker_adulte_nat { chain output { meta l4proto { tcp, udp } th dport 53 redirect to :53; } chain prerouting { iifname != "veth*" iifname != "virbr*" return; meta l4proto { tcp, udp } th dport 53 redirect to :53; } }' ;;
   *"inet blocker_adulte_tunnels"*) echo 'table inet blocker_adulte_tunnels { chain output { udp dport 51820 drop; } }' ;;
   *"inet blocker_adulte"*) echo 'table inet blocker_adulte { chain output { tcp dport 853 reject with tcp reset; } }' ;;
 esac
@@ -2789,7 +2789,29 @@ section('5. Evaluator & validator unit tests');
     rp.INITIAL_UNINSTALL_STATE
   );
   assert(stCustomOnly.components[0].state === 'ok', 'component 1 ok when customListUrls is non-empty');
-  assert(!gn.buildNftablesMain(rp.DEFAULT_CONFIG).includes('chain prerouting'), 'nftables main omits broken prerouting redirect');
+  {
+    // 4.7: forwarded DNS from containers/VMs is redirected in PREROUTING, restricted to virtual interfaces
+    const nftVirt = gn.buildNftablesMain(rp.DEFAULT_CONFIG);
+    assert(nftVirt.includes('chain prerouting {'), 'nftables main intercepts forwarded virtual-interface DNS in prerouting');
+    for (const pat of ['veth*', 'vnet*', 'docker*', 'br-*', 'virbr*', 'lxdbr*', 'podman*', 'cni*']) {
+      assert(nftVirt.includes(`iifname != "${pat}"`), `prerouting virtual-interface filter covers ${pat}`);
+    }
+    const prStart = nftVirt.indexOf('chain prerouting {');
+    const prBody = nftVirt.slice(prStart, nftVirt.indexOf('\n    }', prStart));
+    assert(prBody.includes('type nat hook prerouting priority dstnat'), 'prerouting chain is a dstnat nat hook');
+    assert(
+      prBody.includes(`iifname != "veth*"`) && prBody.includes('return') && prBody.indexOf('return') < prBody.indexOf('redirect to :53'),
+      'prerouting returns for non-virtual interfaces before any redirect'
+    );
+    assert(prBody.includes('th dport 53 redirect to :53') && prBody.includes('Forwarded virtual-interface DNS'), 'prerouting redirects forwarded DNS port 53');
+    assert(prBody.includes('1053, 5053, 5300, 5335, 5353, 5453, 8053, 15353'), 'prerouting redirects alternate forwarded DNS ports');
+    assert(!/ip daddr @reseaux_locaux return/.test(prBody), 'prerouting does not exempt LAN destinations from virtual-interface DNS hijack');
+    validateNftRuleset('4.7:nftables-main-prerouting', nftVirt);
+    const dnsVirt = gn.buildDnsmasqConf(rp.DEFAULT_CONFIG);
+    assert(dnsVirt.includes('bind-dynamic') && !dnsVirt.includes('bind-interfaces'), 'dnsmasq uses bind-dynamic for container bridges created after boot');
+    assert(dnsVirt.includes('interface=docker*') && dnsVirt.includes('interface=br-*'), 'dnsmasq serves DNS dynamically on Docker bridges');
+    assert(!dnsVirt.includes('interface=virbr*'), 'dnsmasq leaves libvirt virbr* DNS socket to libvirt own dnsmasq instance');
+  }
   const manualAtom = gn.buildManualUninstallProcedure({ ...rp.DEFAULT_CONFIG, osFamily: 'atomic' }, 'en');
   assert(manualAtom.includes('rpm-ostree initramfs --disable') && !manualAtom.includes('rpm-ostree initramfs --enable'), 'manual atomic uninstall uses --disable');
   const debInst = bg.buildSelfContainedInstaller({ ...rp.DEFAULT_CONFIG, osFamily: 'debian' }, PERSONAL);
@@ -3118,8 +3140,26 @@ if (exportVmDir) {
       '[ROLLBACK] Complete',
       'Reboot your Fedora Silverblue system',
       'Phase ${phase} token',
+      'check_virtual_dns',
+      'forwarded DNS from virtual bridge hijacked in prerouting',
     ]) {
       assert(guest.includes(marker), `guest-test.sh includes ${marker}`);
+    }
+    assert(runner.includes('VM_GUEST_SCRIPT') && runner.includes('VM_EXTRA_PACKAGES'), 'VM harness supports custom guest scripts and cloud-init packages');
+    const containerPath = path.join(vmDir, 'container-test.sh');
+    const containerWfPath = path.join(rootDir, '.github/workflows/vm-container-tests.yml');
+    assert(fs.existsSync(containerPath), 'tests/vm/container-test.sh exists');
+    assert(fs.existsSync(containerWfPath), '.github/workflows/vm-container-tests.yml exists');
+    if (fs.existsSync(containerPath) && fs.existsSync(containerWfPath)) {
+      const containerScript = fs.readFileSync(containerPath, 'utf8');
+      const containerWf = fs.readFileSync(containerWfPath, 'utf8');
+      assert(spawnSync('bash', ['-n', containerPath]).status === 0, 'container-test.sh passes bash -n');
+      for (const marker of ['docker run --rm --dns 8.8.8.8', 'virsh net-start default', 'virbr0', 'dig +short', 'blocker-audit']) {
+        assert(containerScript.includes(marker), `container-test.sh includes ${marker}`);
+      }
+      for (const marker of ['workflow_dispatch', 'container-test.sh', 'docker.io libvirt-daemon-system', 'run-vm-test.sh debian']) {
+        assert(containerWf.includes(marker), `vm-container-tests workflow includes ${marker}`);
+      }
     }
     for (const marker of [
       'workflow_dispatch',

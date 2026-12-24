@@ -14,6 +14,8 @@
 #   VM_SSH_TIMEOUT    Seconds to wait for SSH (default: 240; 600 for atomic)
 #   VM_WORK_DIR       Temporary work directory (default: /tmp/sz-vm-work/<family>)
 #   VM_REUSE_CACHE    Cache base image in this directory (default: /tmp/sz-vm-cache)
+#   VM_GUEST_SCRIPT   Guest test script path (default: tests/vm/guest-test.sh)
+#   VM_EXTRA_PACKAGES Space-separated cloud-init packages to install in the guest (cloud-init families)
 set -euo pipefail
 
 FAMILY="${1:-}"
@@ -27,8 +29,10 @@ if [[ -z "${FAMILY}" || -z "${INSTALLERS_DIR}" || -z "${LOGS_DIR}" ]]; then
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-GUEST_SCRIPT="${SCRIPT_DIR}/guest-test.sh"
+GUEST_SCRIPT="${VM_GUEST_SCRIPT:-${SCRIPT_DIR}/guest-test.sh}"
 [[ -f "${GUEST_SCRIPT}" ]] || { echo "ERROR: missing ${GUEST_SCRIPT}" >&2; exit 1; }
+GUEST_SCRIPT="$(cd "$(dirname "${GUEST_SCRIPT}")" && pwd)/$(basename "${GUEST_SCRIPT}")"
+GUEST_NAME="$(basename "${GUEST_SCRIPT}")"
 [[ -d "${INSTALLERS_DIR}" ]] || { echo "ERROR: missing installers dir ${INSTALLERS_DIR}" >&2; exit 1; }
 
 WORK_DIR="${VM_WORK_DIR:-/tmp/sz-vm-work/${FAMILY}}"
@@ -207,6 +211,13 @@ if [[ "${PROVISION}" == "cloud-init" ]]; then
         USER_SHELL="/bin/sh"
         EXTRA_CLOUD_CFG=$'packages:\n  - bash\n  - sudo\n'
         EXTRA_RUNCMD=$'runcmd:\n  - [sh, -c, "mkdir -p /etc/sudoers.d && echo c3p0ZXN0IEFMTD0oQUxMKSBOT1BBU1NXRDpBTEwK | base64 -d > /etc/sudoers.d/99-sztest && chmod 440 /etc/sudoers.d/99-sztest"]\n'
+    fi
+    if [[ -n "${VM_EXTRA_PACKAGES:-}" && "${EXTRA_CLOUD_CFG}" != *"packages:"* ]]; then
+        EXTRA_CLOUD_CFG="packages:"
+        for pkg in ${VM_EXTRA_PACKAGES}; do
+            EXTRA_CLOUD_CFG+=$'\n'"  - ${pkg}"
+        done
+        EXTRA_CLOUD_CFG+=$'\n'
     fi
     cat > "${WORK_DIR}/meta-data" <<EOF
 instance-id: safezone-${FAMILY}
@@ -444,7 +455,7 @@ fi
 copy_payload
 
 set +e
-run_root "bash /tmp/sz-installers/guest-test.sh '${FAMILY}' /tmp/sz-installers '${ONLY_PROFILE}'"
+run_root "bash /tmp/sz-installers/${GUEST_NAME} '${FAMILY}' /tmp/sz-installers '${ONLY_PROFILE}'"
 GUEST_RC=$?
 set -e
 
@@ -458,7 +469,7 @@ if [[ "${GUEST_RC}" -eq 42 ]]; then
     wait_for_root
     copy_payload
     set +e
-    run_root "bash /tmp/sz-installers/guest-test.sh '${FAMILY}' /tmp/sz-installers '${ONLY_PROFILE}'"
+    run_root "bash /tmp/sz-installers/${GUEST_NAME} '${FAMILY}' /tmp/sz-installers '${ONLY_PROFILE}'"
     GUEST_RC=$?
     set -e
     if [[ "${GUEST_RC}" -eq 42 ]]; then

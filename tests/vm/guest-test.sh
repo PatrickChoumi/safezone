@@ -161,6 +161,75 @@ dump_diag() {
     journalctl -u systemd-resolved -n 30 --no-pager 2>&1 >&2 || true
 }
 
+# 4.7: forwarded DNS from a virtual bridge (container/VM path) must be hijacked
+# in PREROUTING and answered by the local resolver.
+check_virtual_dns() {
+    local tag="$1"
+    local br="br-sz47"
+    local ns="sz47ns"
+    local vh="veth47h"
+    local vn="veth47n"
+    local ok_virt=0
+    local attempt ans
+
+    cleanup_virtual_dns() {
+        ip netns del "${ns}" >/dev/null 2>&1 || true
+        ip link del "${vh}" >/dev/null 2>&1 || true
+        ip link del "${br}" >/dev/null 2>&1 || true
+    }
+    cleanup_virtual_dns
+    if ! ip link add "${br}" type bridge >/dev/null 2>&1; then
+        fail "${tag}: could not create test bridge ${br} (virtual DNS prerouting test)"
+        return 0
+    fi
+    ip link set "${br}" up
+    ip addr add 10.99.0.1/24 dev "${br}"
+    ip link add "${vh}" type veth peer name "${vn}"
+    ip link set "${vh}" master "${br}" up
+    ip link set "${vn}" up
+    if ! ip netns add "${ns}" >/dev/null 2>&1; then
+        cleanup_virtual_dns
+        fail "${tag}: could not create network namespace for virtual DNS test"
+        return 0
+    fi
+    ip link set "${vn}" netns "${ns}"
+    ip netns exec "${ns}" ip link set lo up
+    ip netns exec "${ns}" ip link set "${vn}" up
+    ip netns exec "${ns}" ip addr add 10.99.0.2/24 dev "${vn}"
+    ip netns exec "${ns}" ip route add default via 10.99.0.1
+
+    # dnsmasq uses bind-dynamic + interface=br-*, so it must pick up the new
+    # bridge shortly after creation.
+    for attempt in 1 2 3 4 5 6 7 8 9 10; do
+        ans="$(ip netns exec "${ns}" dig +short +time=2 +tries=1 @8.8.8.8 dns.google 2>/dev/null | head -n 1 || true)"
+        if [[ "${ans}" == "0.0.0.0" || "${ans}" == "::" ]]; then
+            ok_virt=1
+            break
+        fi
+        sleep 0.5
+    done
+    if [[ "${ok_virt}" -eq 1 ]]; then
+        pass "${tag}: forwarded DNS from virtual bridge hijacked in prerouting (@8.8.8.8 -> ${ans})"
+    else
+        fail "${tag}: forwarded virtual-bridge DNS was NOT hijacked (dig @8.8.8.8 dns.google -> ${ans:-empty})"
+    fi
+
+    ans="$(ip netns exec "${ns}" dig +short +time=2 +tries=1 -p 1053 @8.8.8.8 dns.google 2>/dev/null | head -n 1 || true)"
+    if [[ "${ans}" == "0.0.0.0" || "${ans}" == "::" ]]; then
+        pass "${tag}: forwarded alternate DNS port (1053) hijacked in prerouting"
+    else
+        fail "${tag}: forwarded alternate DNS port (1053) NOT hijacked (ans=${ans:-empty})"
+    fi
+
+    if nft list table ip blocker_adulte_nat 2>/dev/null | grep -q 'chain prerouting'; then
+        pass "${tag}: ip blocker_adulte_nat exposes prerouting chain"
+    else
+        fail "${tag}: ip blocker_adulte_nat prerouting chain missing"
+    fi
+
+    cleanup_virtual_dns
+}
+
 check_rollback_injected() {
     local prof="$1"
     local inst="$2"
@@ -448,6 +517,9 @@ for prof in "${PROFILES[@]}"; do
         cat "${LOG_DIR}/${FAMILY}-${prof}-audit.log" >&2
         fail "${tag}: blocker-audit reported failures"
     fi
+
+    # 4a. Forwarded DNS from container/VM virtual bridge is hijacked in prerouting (4.7)
+    check_virtual_dns "${tag}"
 
     # 4b. Injected failure over the EXISTING install must restore protection
     check_rollback_existing "${prof}" "${inst}"

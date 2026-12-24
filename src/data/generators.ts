@@ -17,6 +17,38 @@ function escapeBashDoubleQuoted(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\$/g, '\\$').replace(/`/g, '\\`');
 }
 
+// Virtual interfaces used by containers and VMs. Forwarded DNS arriving from
+// these interfaces is redirected in PREROUTING to the local resolver (4.7):
+// Docker (docker0 / docker_gwbridge / user bridges br-*), libvirt/LXC/LXD/Incus
+// (virbr*, vnet*, lxc*, lxdbr*, incusbr*), Podman/CNI/K8s (podman*, cni*,
+// flannel*, cali*), systemd-nspawn (ve-*) and VirtualBox/VMware (vboxnet*, vmnet*).
+// veth*/tap* cover setups where bridge netfilter is not active.
+export const VIRTUAL_INTERFACE_PATTERNS = [
+  'veth*',
+  'vnet*',
+  'tap*',
+  'docker*',
+  'br-*',
+  'virbr*',
+  'lxc*',
+  'lxdbr*',
+  'incusbr*',
+  'podman*',
+  'cni*',
+  'flannel*',
+  'cali*',
+  've-*',
+  'vboxnet*',
+  'vmnet*',
+];
+
+// Docker bridges have no host DNS listener on their gateway address, so
+// dnsmasq binds to them dynamically (bind-dynamic picks up bridges created
+// after boot). libvirt/LXD/Incus/Podman already run their own DNS forwarder
+// on the bridge address; those forward upstream through the host output
+// redirect, which already points at this resolver.
+export const DNSMASQ_VIRTUAL_INTERFACES = ['docker*', 'br-*'];
+
 export function buildBlockerConf(config: BlockerConfig): string {
   const sourceUrls = [
     ...BLOCKLIST_SOURCES.filter((s) => config.enabledSourceIds.includes(s.id)).map(
@@ -74,7 +106,10 @@ export function buildDnsmasqConf(config: BlockerConfig): string {
     'no-hosts',
     'listen-address=127.0.0.1',
     'port=53',
-    'bind-interfaces',
+    // bind-dynamic + trailing-wildcard interface= lets dnsmasq serve Docker
+    // bridges created after startup (docker0, br-* user networks).
+    'bind-dynamic',
+    ...DNSMASQ_VIRTUAL_INTERFACES.map((iface) => `interface=${iface}`),
     'user=blocker-adulte',
     'group=blocker-adulte',
     'pid-file=/run/dnsmasq-blocker-adulte.pid',
@@ -200,6 +235,15 @@ table ip blocker_adulte_nat {
         meta l4proto { tcp, udp } th dport 53 redirect to :53 comment "DNS -> local resolver"
         ip daddr @reseaux_locaux return
         meta l4proto { tcp, udp } th dport { 1053, 5053, 5300, 5335, 5353, 5453, 8053, 15353 } redirect to :53 comment "Alt DNS -> local resolver"
+    }
+
+    chain prerouting {
+        type nat hook prerouting priority dstnat; policy accept;
+        # Only forwarded traffic from container/VM virtual interfaces is hijacked.
+        ${VIRTUAL_INTERFACE_PATTERNS.map((pattern) => `iifname != "${pattern}"`).join(' ')} return
+        ip daddr 127.0.0.0/8 return
+        meta l4proto { tcp, udp } th dport 53 redirect to :53 comment "Forwarded virtual-interface DNS -> local resolver"
+        meta l4proto { tcp, udp } th dport { 1053, 5053, 5300, 5335, 5353, 5453, 8053, 15353 } redirect to :53 comment "Forwarded virtual-interface alt DNS -> local resolver"
     }
 }
 
