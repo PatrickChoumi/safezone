@@ -1247,7 +1247,8 @@ export function buildLockdownUserScript(isAtomic = false): string {
   const { sbinDir } = getPaths(isAtomic);
   return `#!/usr/bin/env bash
 # ${sbinDir}/blocker-lockdown-user — Two-account privilege split helper (Tech Lockdown model)
-# Removes sudo/wheel access from a daily user ONLY after verifying a separate admin account exists.
+# Removes daily-user escalation paths ONLY after verifying a separate admin account exists:
+# sudo/wheel/docker/lxd groups, explicit sudoers/sudoers.d rules, root password, polkit admin auth.
 set -euo pipefail
 
 [[ "$(id -u)" -eq 0 ]] || { echo "Run as root (sudo)." >&2; exit 1; }
@@ -1255,12 +1256,21 @@ set -euo pipefail
 ADMIN_USER="\${1:-}"
 DAILY_USER="\${2:-}"
 
+ETC_DIR="/etc"
+SUDOERS_FILE="\${ETC_DIR}/sudoers"
+SUDOERS_DIR="\${ETC_DIR}/sudoers.d"
+POLKIT_RULES_DIR="\${ETC_DIR}/polkit-1/rules.d"
+STATE_DIR="/var/lib/blocker-adulte"
+LOCKDOWN_STATE="\${STATE_DIR}/lockdown-state"
+
 if [[ -z "\${ADMIN_USER}" || -z "\${DAILY_USER}" ]]; then
     echo "Usage: sudo blocker-lockdown-user <admin_account> <daily_user>"
     echo "Example: sudo blocker-lockdown-user guardian alice"
     echo "  1. Verifies <admin_account> exists and holds sudo/wheel."
-    echo "  2. Removes <daily_user> from sudo/wheel so local root bypass is blocked."
-    echo "  3. Remember: lock your UEFI/BIOS with a password and disable USB boot."
+    echo "  2. Removes <daily_user> from sudo, wheel, docker & lxd (root-equivalent groups)."
+    echo "  3. Refuses explicit sudoers / sudoers.d rules granting <daily_user> rights."
+    echo "  4. Locks the root password and adds sudoers deny + polkit deny rules."
+    echo "  5. Remember: lock your UEFI/BIOS with a password and disable USB boot."
     exit 1
 fi
 
@@ -1269,13 +1279,19 @@ if [[ "\${ADMIN_USER}" == "\${DAILY_USER}" ]]; then
     exit 1
 fi
 
+if [[ ! "\${DAILY_USER}" =~ ^[a-z_][a-z0-9_.-]*$ ]] || [[ "\${DAILY_USER}" == "root" ]]; then
+    echo "ERROR: invalid daily user name '\${DAILY_USER}'." >&2
+    exit 1
+fi
+
 id "\${ADMIN_USER}" >/dev/null 2>&1 || { echo "ERROR: admin user '\${ADMIN_USER}' does not exist." >&2; exit 1; }
 id "\${DAILY_USER}" >/dev/null 2>&1 || { echo "ERROR: daily user '\${DAILY_USER}' does not exist." >&2; exit 1; }
 
 # Detect sudo group (Debian/Ubuntu: sudo, Fedora/Arch/Silverblue: wheel)
 PRIV_GROUP=""
+ADMIN_GROUPS="$(id -nG "\${ADMIN_USER}" | tr ' ' '\\n')"
 for g in wheel sudo; do
-    if getent group "\${g}" >/dev/null 2>&1 && grep -qx "\${g}" <<< "$(id -nG "\${ADMIN_USER}" | tr ' ' '\\n')"; then
+    if getent group "\${g}" >/dev/null 2>&1 && grep -qx "\${g}" <<< "\${ADMIN_GROUPS}"; then
         PRIV_GROUP="\${g}"
         break
     fi
@@ -1292,11 +1308,121 @@ if grep -qx 'L' <<< "$(passwd -S "\${ADMIN_USER}" 2>/dev/null | awk '{print $2}'
     exit 1
 fi
 
+# Refuse explicit sudoers rules for the daily account (bypass tool)
+EXPLICIT_RULES=""
+check_sudoers_file() {
+    local file="$1" hits
+    [[ -f "\${file}" ]] || return 0
+    hits="$(awk -v u="\${DAILY_USER}" '
+        /^[[:space:]]*(#|$)/ { next }
+        {
+            line=$0
+            gsub(/[(),:]/, " ", line)
+            n=split(line, parts, /[[:space:]]+/)
+            for (i=1; i<=n; i++) if (parts[i] == u) { print NR ": " $0; break }
+        }' "\${file}" 2>/dev/null || true)"
+    if [[ -n "\${hits}" ]]; then
+        EXPLICIT_RULES="\${EXPLICIT_RULES}\${file}: \${hits}"$'\\n'
+    fi
+}
+check_sudoers_file "\${SUDOERS_FILE}"
+if [[ -d "\${SUDOERS_DIR}" ]]; then
+    while IFS= read -r -d '' f; do
+        [[ "\${f}" == *"/zz-blocker-deny-"* ]] && continue
+        check_sudoers_file "\${f}"
+    done < <(find "\${SUDOERS_DIR}" -maxdepth 1 -type f -print0 2>/dev/null)
+fi
+if [[ -n "\${EXPLICIT_RULES}" ]]; then
+    echo "ERROR: explicit sudoers rule(s) reference '\${DAILY_USER}'; remove them first:" >&2
+    printf '%s' "\${EXPLICIT_RULES}" >&2
+    exit 1
+fi
+
 echo "Verified active admin: \${ADMIN_USER} (group: \${PRIV_GROUP})"
-echo "Removing '\${DAILY_USER}' from sudo & wheel..."
-gpasswd -d "\${DAILY_USER}" sudo 2>/dev/null || true
-gpasswd -d "\${DAILY_USER}" wheel 2>/dev/null || true
-echo "Done. Log out and back in as '\${DAILY_USER}'."
+echo "Removing '\${DAILY_USER}' from sudo, wheel, docker & lxd..."
+REMOVED_GROUPS=""
+DAILY_GROUPS="$(id -nG "\${DAILY_USER}" | tr ' ' '\\n')"
+for g in sudo wheel docker lxd; do
+    if getent group "\${g}" >/dev/null 2>&1 && grep -qx "\${g}" <<< "\${DAILY_GROUPS}"; then
+        gpasswd -d "\${DAILY_USER}" "\${g}" >/dev/null 2>&1 || true
+        REMOVED_GROUPS="\${REMOVED_GROUPS}\${g},"
+    fi
+done
+DAILY_GROUPS="$(id -nG "\${DAILY_USER}" | tr ' ' '\\n')"
+for g in sudo wheel docker lxd; do
+    if getent group "\${g}" >/dev/null 2>&1 && grep -qx "\${g}" <<< "\${DAILY_GROUPS}"; then
+        echo "ERROR: failed to remove '\${DAILY_USER}' from group '\${g}'." >&2
+        exit 1
+    fi
+done
+
+# Lock the root password whenever it is still usable (prevents console/su escalation)
+ROOT_PW_STATE="$(passwd -S root 2>/dev/null | awk '{print $2}' || true)"
+if [[ "\${ROOT_PW_STATE}" != "L" ]]; then
+    passwd -l root >/dev/null 2>&1 || {
+        echo "ERROR: failed to lock root password." >&2
+        exit 1
+    }
+fi
+ROOT_PW_STATE="$(passwd -S root 2>/dev/null | awk '{print $2}' || true)"
+if [[ "\${ROOT_PW_STATE}" != "L" ]]; then
+    echo "ERROR: root password is not locked (status '\${ROOT_PW_STATE:-unknown}')." >&2
+    exit 1
+fi
+
+# Deny-by-default sudoers drop-in (validated with visudo when available)
+DROPIN_TMP="$(mktemp)"
+cat > "\${DROPIN_TMP}" <<EOF
+# Managed by SafeZone blocker-lockdown-user
+# Explicit deny for daily account (last-match-wins in sudoers.d lexical order)
+\${DAILY_USER} ALL=(ALL:ALL) !ALL
+EOF
+chmod 0440 "\${DROPIN_TMP}"
+if command -v visudo >/dev/null 2>&1; then
+    install -d -m 0755 "\${SUDOERS_DIR}"
+    install -m 0440 "\${DROPIN_TMP}" "\${SUDOERS_DIR}/zz-blocker-deny-\${DAILY_USER}"
+    if ! visudo -cf "\${SUDOERS_DIR}/zz-blocker-deny-\${DAILY_USER}" >/dev/null 2>&1; then
+        rm -f "\${SUDOERS_DIR}/zz-blocker-deny-\${DAILY_USER}" "\${DROPIN_TMP}"
+        echo "ERROR: generated sudoers deny drop-in failed visudo validation." >&2
+        exit 1
+    fi
+else
+    echo "WARN: visudo not found; skipping sudoers deny drop-in." >&2
+fi
+rm -f "\${DROPIN_TMP}"
+
+# Polkit rule: deny admin-auth escalation for the daily account
+install -d -m 0755 "\${POLKIT_RULES_DIR}"
+cat > "\${POLKIT_RULES_DIR}/49-blocker-deny-\${DAILY_USER}.rules" <<EOF
+/* Managed by SafeZone blocker-lockdown-user: deny admin-auth escalation for \${DAILY_USER} */
+polkit.addRule(function(action, subject) {
+    if (subject.user !== "\${DAILY_USER}") {
+        return;
+    }
+    var allowActive = action.lookup("allow_active");
+    var allowInactive = action.lookup("allow_inactive");
+    if (allowActive === "auth_admin" || allowActive === "auth_admin_keep" ||
+        allowInactive === "auth_admin" || allowInactive === "auth_admin_keep") {
+        return polkit.Result.NO;
+    }
+});
+EOF
+chmod 0644 "\${POLKIT_RULES_DIR}/49-blocker-deny-\${DAILY_USER}.rules"
+
+install -d -m 0700 "\${STATE_DIR}"
+cat > "\${LOCKDOWN_STATE}" <<EOF
+LOCKDOWN_DAILY="\${DAILY_USER}"
+LOCKDOWN_ADMIN="\${ADMIN_USER}"
+LOCKDOWN_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+LOCKDOWN_GROUPS_REMOVED="\${REMOVED_GROUPS%,}"
+LOCKDOWN_ROOT_PASSWORD="locked"
+LOCKDOWN_POLKIT_RULE="\${POLKIT_RULES_DIR}/49-blocker-deny-\${DAILY_USER}.rules"
+LOCKDOWN_SUDOERS_DENY="\${SUDOERS_DIR}/zz-blocker-deny-\${DAILY_USER}"
+EOF
+chmod 0600 "\${LOCKDOWN_STATE}"
+
+echo "Done. '\${DAILY_USER}' no longer has sudo/wheel/docker/lxd, explicit sudoers, polkit or root password escalation."
+echo "Log out and back in as '\${DAILY_USER}'."
 echo "Give '\${ADMIN_USER}'s password ONLY to a trusted person or time-delayed vault."
 `;
 }
@@ -1579,6 +1705,83 @@ fi
 SUDOERS_COUNT="$(getent group sudo wheel 2>/dev/null | cut -d: -f4 | tr ',' '\\n' | sort -u | grep -c . || true)"
 if [[ "\${SUDOERS_COUNT}" -gt 1 ]]; then
     warn "Multiple users have sudo/wheel (\${SUDOERS_COUNT}); consider blocker-lockdown-user for daily account"
+fi
+
+# 6a. Root-equivalent container/hypervisor groups (docker/lxd grant effective root)
+for grp in docker lxd; do
+    if getent group "\${grp}" >/dev/null 2>&1; then
+        grp_members="$(getent group "\${grp}" 2>/dev/null | cut -d: -f4 | tr ',' '\\n' | grep -v '^$' | grep -vx 'root' || true)"
+        if [[ -n "\${grp_members}" ]]; then
+            warn "Root-equivalent group '\${grp}' contains: $(printf '%s' "\${grp_members}" | tr '\\n' ' ')"
+        fi
+    fi
+done
+
+# 6b. Root password must be locked (two-account model)
+ROOT_PW_STATE="$(passwd -S root 2>/dev/null | awk '{print $2}' || true)"
+if [[ "\${ROOT_PW_STATE}" == "L" ]]; then
+    ok "Root password is locked"
+else
+    warn "Root password status '\${ROOT_PW_STATE:-unknown}' (not locked; blocker-lockdown-user locks it with passwd -l)"
+fi
+
+# 6c. Verify blocker-lockdown-user hardening when it has been applied
+LOCKDOWN_STATE="/var/lib/blocker-adulte/lockdown-state"
+if [[ -r "\${LOCKDOWN_STATE}" ]]; then
+    # shellcheck source=/dev/null
+    source "\${LOCKDOWN_STATE}"
+    if [[ -n "\${LOCKDOWN_DAILY-}" ]]; then
+        if id "\${LOCKDOWN_DAILY}" >/dev/null 2>&1; then
+            daily_bad=""
+            daily_groups="$(id -nG "\${LOCKDOWN_DAILY}" 2>/dev/null | tr ' ' '\\n' || true)"
+            for grp in sudo wheel docker lxd; do
+                if getent group "\${grp}" >/dev/null 2>&1 && grep -qx "\${grp}" <<< "\${daily_groups}"; then
+                    daily_bad="\${daily_bad} \${grp}"
+                fi
+            done
+            if [[ -z "\${daily_bad}" ]]; then
+                ok "Daily user '\${LOCKDOWN_DAILY}' removed from sudo/wheel/docker/lxd"
+            else
+                fail "Daily user '\${LOCKDOWN_DAILY}' still member of:\${daily_bad}"
+            fi
+            explicit_rules=""
+            for sf in /etc/sudoers /etc/sudoers.d/*; do
+                [[ -f "\${sf}" ]] || continue
+                [[ "\${sf}" == *"/zz-blocker-deny-\${LOCKDOWN_DAILY}" ]] && continue
+                hits="$(awk -v u="\${LOCKDOWN_DAILY}" '
+                    /^[[:space:]]*(#|$)/ { next }
+                    {
+                        line=$0
+                        gsub(/[(),:]/, " ", line)
+                        n=split(line, parts, /[[:space:]]+/)
+                        for (i=1; i<=n; i++) if (parts[i] == u) { print FILENAME ":" NR; break }
+                    }' "\${sf}" 2>/dev/null || true)"
+                if [[ -n "\${hits}" ]]; then explicit_rules="\${explicit_rules} \${hits}"; fi
+            done
+            if [[ -z "\${explicit_rules}" ]]; then
+                ok "No explicit sudoers rule grants '\${LOCKDOWN_DAILY}' privileges"
+            else
+                fail "Explicit sudoers rule(s) still grant '\${LOCKDOWN_DAILY}':\${explicit_rules}"
+            fi
+            if [[ -f "/etc/sudoers.d/zz-blocker-deny-\${LOCKDOWN_DAILY}" ]]; then
+                ok "sudoers deny drop-in present for '\${LOCKDOWN_DAILY}'"
+            elif command -v visudo >/dev/null 2>&1; then
+                warn "sudoers deny drop-in missing for '\${LOCKDOWN_DAILY}' (rerun blocker-lockdown-user)"
+            fi
+            if [[ -f "/etc/polkit-1/rules.d/49-blocker-deny-\${LOCKDOWN_DAILY}.rules" ]]; then
+                ok "polkit admin-auth deny rule present for '\${LOCKDOWN_DAILY}'"
+            else
+                warn "polkit deny rule missing for '\${LOCKDOWN_DAILY}' (rerun blocker-lockdown-user)"
+            fi
+        else
+            warn "Lockdown state references missing daily user '\${LOCKDOWN_DAILY}'"
+        fi
+        if [[ "\${ROOT_PW_STATE}" == "L" ]]; then
+            ok "Lockdown root password remains locked"
+        else
+            fail "Lockdown active but root password is not locked (status '\${ROOT_PW_STATE:-unknown}')"
+        fi
+    fi
 fi
 
 # 7. auditd status
@@ -3131,12 +3334,40 @@ ${libDir}/blocker-selfheal || true
 echo
 echo "=== Installation COMMITTED atomically. Running active audit: ==="
 ${sbinDir}/blocker-audit || true
+
+# 4.8: propose the two-account privilege split after commit (interactive terminals only, never automatic)
+if [[ -t 0 ]]; then
+    echo
+    echo "=== Optional: two-account privilege separation (recommended) ==="
+    echo "  Removes the daily account from sudo/wheel/docker/lxd, refuses explicit sudoers rules,"
+    echo "  locks the root password and drops polkit admin-auth escalation for that account."
+    LOCKDOWN_CHOICE=""
+    read -r -p "Configure daily account lockdown now? [y/N] " LOCKDOWN_CHOICE || true
+    case "\${LOCKDOWN_CHOICE}" in
+        [yY]|[yY][eE][sS])
+            LOCKDOWN_ADMIN_USER=""
+            LOCKDOWN_DAILY_USER=""
+            read -r -p "Admin account (keeps sudo): " LOCKDOWN_ADMIN_USER || true
+            read -r -p "Daily account (loses sudo/docker/lxd): " LOCKDOWN_DAILY_USER || true
+            if [[ -n "\${LOCKDOWN_ADMIN_USER}" && -n "\${LOCKDOWN_DAILY_USER}" ]]; then
+                ${sbinDir}/blocker-lockdown-user "\${LOCKDOWN_ADMIN_USER}" "\${LOCKDOWN_DAILY_USER}" || \\
+                    echo "WARN: lockdown failed; run ${sbinDir}/blocker-lockdown-user manually." >&2
+            else
+                echo "Skipped (both account names are required)." >&2
+            fi
+            ;;
+        *)
+            echo "Skipped. Run later: sudo ${sbinDir}/blocker-lockdown-user <admin> <daily>"
+            ;;
+    esac
+fi
+
 echo
 echo "Commands:"
 echo "  sudo ${sbinDir}/blocker-audit                              # verify DNS/DNAT/DoT/DoH/Tor/IPv6/QUIC/RR64-65"
 echo "  sudo ${libDir}/blocker-list-update                         # refresh HaGeZi + OISD + StevenBlack + SafeSearch"
 echo "  sudo ${sbinDir}/blocker-edit add-domain <domain>           # instant block (remove/config requires lock)"
-echo "  sudo ${sbinDir}/blocker-lockdown-user <admin> <daily>      # remove sudo/wheel from daily account safely"
+echo "  sudo ${sbinDir}/blocker-lockdown-user <admin> <daily>      # sudoers/docker/lxd/polkit/root-pw lockdown"
 ${isAtomic ? `echo "  sudo /usr/local/sbin/blocker-os-upgrade                    # safe rpm-ostree upgrade wrapper"` : ''}
 echo "  sudo ${sbinDir}/blocker-uninstall                          # hardened 4-phase removal"
 echo "  Extras saved in: ${shareDir}/extras/ (OpenSnitch JSON, Squid SSL Bump, e2guardian URL list, vm-preflight-test.sh)"
