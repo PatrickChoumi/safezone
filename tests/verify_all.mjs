@@ -1062,6 +1062,7 @@ if [[ "$1" == "-f" ]]; then echo "NFT: $2" >> "${logFile}"; exit 0; fi
       .replaceAll('/run/blocker-adulte', runDir)
       .replace('while true; do', 'for _i in 1; do')
       .replaceAll('sleep "${INTERVAL}"', 'echo "INTERVAL=${INTERVAL}" >> "' + logFile + '"')
+      .replace("awk '{printf \"%.0f\", $1 * 1000000}' /proc/uptime", `awk '{printf "%.0f", $1 * 1000000}' "${path.join(sbox, 'uptime')}"`)
   );
   // Active repair path
   spawnSync('bash', [f], { env: { ...process.env, PATH: `${mockBin}:${process.env.PATH}` }, encoding: 'utf8' });
@@ -1101,21 +1102,29 @@ if [[ "$1" == "-f" ]]; then echo "NFT: $2" >> "${logFile}"; exit 0; fi
 
   // Slow-load protection: never restart dnsmasq during its warm-up window
   writeExec(path.join(mockBin, 'dig'), '#!/usr/bin/env bash\nexit 1\n');
+  fs.writeFileSync(path.join(sbox, 'uptime'), '2000.00 0.00\n');
   fs.writeFileSync(logFile, '');
-  const recentMono = execFileSync('awk', ['{printf "%.0f", ($1 - 1) * 1000000}', '/proc/uptime'], { encoding: 'utf8' }).trim();
   spawnSync('bash', [f], {
-    env: { ...process.env, MOCK_IS_ACTIVE_RC: '0', MOCK_ACTIVE_MONO: recentMono, PATH: `${mockBin}:${process.env.PATH}` },
+    env: { ...process.env, MOCK_IS_ACTIVE_RC: '0', MOCK_ACTIVE_MONO: '1999000000', PATH: `${mockBin}:${process.env.PATH}` },
     encoding: 'utf8',
   });
   const warmLog = fs.readFileSync(logFile, 'utf8');
   assert(!warmLog.includes('RESTART: blocker-resolver.service'), 'blocker-guard does not restart dnsmasq while it is warming up');
   fs.writeFileSync(logFile, '');
   spawnSync('bash', [f], {
-    env: { ...process.env, MOCK_IS_ACTIVE_RC: '0', MOCK_ACTIVE_MONO: '0', PATH: `${mockBin}:${process.env.PATH}` },
+    env: { ...process.env, MOCK_IS_ACTIVE_RC: '0', MOCK_ACTIVE_MONO: '1900000000', PATH: `${mockBin}:${process.env.PATH}` },
     encoding: 'utf8',
   });
   const staleLog = fs.readFileSync(logFile, 'utf8');
   assert(staleLog.includes('RESTART: blocker-resolver.service'), 'blocker-guard restarts a long-running unresponsive resolver');
+  // Unknown/zero activation timestamp must still be probed, never treated as warm-up
+  fs.writeFileSync(logFile, '');
+  spawnSync('bash', [f], {
+    env: { ...process.env, MOCK_IS_ACTIVE_RC: '0', MOCK_ACTIVE_MONO: '0', PATH: `${mockBin}:${process.env.PATH}` },
+    encoding: 'utf8',
+  });
+  const zeroLog = fs.readFileSync(logFile, 'utf8');
+  assert(zeroLog.includes('RESTART: blocker-resolver.service'), 'blocker-guard probes resolver when activation timestamp is unavailable');
   fs.rmSync(path.join(mockBin, 'dig'));
 }
 

@@ -444,8 +444,9 @@ while true; do
         res_mono="$(systemctl show -p ActiveEnterTimestampMonotonic --value blocker-resolver.service 2>/dev/null || true)"
         now_mono="$(awk '{printf "%.0f", $1 * 1000000}' /proc/uptime 2>/dev/null || true)"
         res_grace=0
-        if [[ "\${res_mono}" =~ ^[0-9]+$ && "\${now_mono}" =~ ^[0-9]+$ ]]; then
-            if [[ $(( now_mono - res_mono )) -lt 60000000 ]]; then
+        if [[ "\${res_mono}" =~ ^[1-9][0-9]*$ && "\${now_mono}" =~ ^[0-9]+$ ]]; then
+            res_age=$(( now_mono - res_mono ))
+            if [[ "\${res_age}" -ge 0 && "\${res_age}" -lt 60000000 ]]; then
                 res_grace=1
             fi
         fi
