@@ -1058,9 +1058,98 @@ deploy() {
     return 0
 }
 
+deploy_firefox() {
+    local src="$1" dir="/etc/firefox/policies" dst="/etc/firefox/policies/policies.json" tmp=""
+    if [[ ! -s "\${src}" ]]; then
+        logger -t blocker-adulte "ERROR: policy template missing or empty: \${src}" 2>/dev/null || true
+        return 1
+    fi
+    if ! install -d -m 0755 "\${dir}" 2>/dev/null; then
+        logger -t blocker-adulte "ERROR: cannot create policy directory \${dir}" 2>/dev/null || true
+        return 1
+    fi
+    tmp="\$(mktemp "\${dst}.tmp.XXXXXX" 2>/dev/null)" || {
+        logger -t blocker-adulte "ERROR: cannot create temporary policy file for \${dst}" 2>/dev/null || true
+        return 1
+    }
+    if [[ -s "\${dst}" ]]; then
+        if ! merge_json_policy "\${src}" "\${dst}" "\${tmp}"; then
+            rm -f "\${tmp}"
+            logger -t blocker-adulte "ERROR: failed to merge Firefox policy \${dst}" 2>/dev/null || true
+            return 1
+        fi
+    elif ! cp "\${src}" "\${tmp}"; then
+        rm -f "\${tmp}"
+        logger -t blocker-adulte "ERROR: failed to stage Firefox policy \${dst}" 2>/dev/null || true
+        return 1
+    fi
+    if [[ ! -s "\${dst}" ]] || ! cmp -s "\${tmp}" "\${dst}"; then
+        command -v chattr >/dev/null 2>&1 && [[ -e "\${dst}" ]] && chattr -i "\${dst}" 2>/dev/null || true
+        if ! install -m 0644 "\${tmp}" "\${dst}"; then
+            rm -f "\${tmp}"
+            logger -t blocker-adulte "ERROR: failed to install policy \${dst}" 2>/dev/null || true
+            return 1
+        fi
+        if [[ "\${BLOCKER_ATOMIC_OS:-non}" != "oui" ]] && command -v chattr >/dev/null 2>&1; then
+            chattr +i "\${dst}" 2>/dev/null || true
+        fi
+        logger -t blocker-adulte "REPAIR: restored policy \${dst}" 2>/dev/null || true
+    fi
+    rm -f "\${tmp}"
+    return 0
+}
+
+merge_json_policy() {
+    local src="$1" dst="$2" out="$3"
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "\${src}" "\${dst}" "\${out}" <<'__SZ_PY_EOF__'
+import json
+import os
+import sys
+
+
+def merge(base, over):
+    if isinstance(base, dict) and isinstance(over, dict):
+        result = dict(base)
+        for key, value in over.items():
+            result[key] = merge(base[key], value) if key in base else value
+        return result
+    return over
+
+
+with open(sys.argv[1], encoding='utf-8') as handle:
+    template = json.load(handle)
+existing = {}
+if os.path.isfile(sys.argv[2]):
+    try:
+        with open(sys.argv[2], encoding='utf-8') as handle:
+            existing = json.load(handle)
+    except Exception:
+        existing = {}
+if not isinstance(existing, dict) or not isinstance(template, dict):
+    sys.exit(2)
+merged = merge(existing, template)
+with open(sys.argv[3], 'w', encoding='utf-8') as handle:
+    json.dump(merged, handle, indent=2)
+    handle.write('\\n')
+__SZ_PY_EOF__
+        return $?
+    fi
+    if command -v jq >/dev/null 2>&1; then
+        if [[ -s "\${dst}" ]] && jq -e 'type == "object"' "\${dst}" >/dev/null 2>&1; then
+            jq -s '.[0] * .[1]' "\${dst}" "\${src}" > "\${out}" 2>/dev/null
+        else
+            cp "\${src}" "\${out}"
+        fi
+        return $?
+    fi
+    logger -t blocker-adulte "WARN: python3/jq unavailable; deploying Firefox policy without merging existing keys" 2>/dev/null || true
+    cp "\${src}" "\${out}"
+}
+
 RC=0
 if browser_enabled firefox; then
-    deploy "\${SRC}/firefox-policies.json" /etc/firefox/policies policies.json || RC=1
+    deploy_firefox "\${SRC}/firefox-policies.json" || RC=1
     command -v flatpak >/dev/null 2>&1 && flatpak override --system --filesystem=/etc/firefox/policies:ro org.mozilla.firefox 2>/dev/null || true
 fi
 if browser_enabled chrome; then
@@ -1488,6 +1577,37 @@ export function buildHardenedUninstallScript(config: BlockerConfig): string {
   const profile = OS_PROFILES[config.osFamily];
   const isAtomic = config.osFamily === 'atomic';
   const { libDir, shareDir, sbinDir } = getPaths(isAtomic);
+  const initramfsRemoval =
+    config.osFamily === 'arch'
+      ? `if [[ -f /etc/mkinitcpio.conf ]]; then
+            if grep -qE '^HOOKS=.*\\bblocker-adulte\\b' /etc/mkinitcpio.conf; then
+                command -v chattr >/dev/null 2>&1 && chattr -i /etc/mkinitcpio.conf 2>/dev/null || true
+                if ! sed -i -E '/^HOOKS=/{
+                    s/(^|[[:space:](])blocker-adulte([[:space:]]|\\))/\\1\\2/g
+                    s/[[:space:]]{2,}/ /g
+                    s/HOOKS=\\([[:space:]]+/HOOKS=(/
+                    s/[[:space:]]+\\)/)/
+                }' /etc/mkinitcpio.conf; then
+                    echo "[uninstall] ERROR: failed to remove blocker-adulte hook from /etc/mkinitcpio.conf" >&2
+                    UNINSTALL_RC=1
+                fi
+            fi
+        fi
+        rm -f /etc/mkinitcpio.conf.avant-blocker-adulte
+        if [[ -f /etc/mkinitcpio.conf ]] && grep -qE '^HOOKS=.*\\bblocker-adulte\\b' /etc/mkinitcpio.conf; then
+            echo "[uninstall] ERROR: blocker-adulte hook still present in /etc/mkinitcpio.conf" >&2
+            UNINSTALL_RC=1
+        elif command -v mkinitcpio >/dev/null 2>&1; then
+            if mkinitcpio -P; then
+                echo "[uninstall] mkinitcpio -P rebuilt initramfs without blocker-adulte hook."
+            else
+                echo "[uninstall] ERROR: mkinitcpio -P failed after removing blocker-adulte hook" >&2
+                UNINSTALL_RC=1
+            fi
+        fi`
+      : isAtomic
+      ? '# On atomic OS, leave initramfs rebuild manual (rpm-ostree initramfs --disable if enabled)'
+      : `${profile.initramfsRebuild} 2>/dev/null || true`;
   return `#!/usr/bin/env bash
 # ${sbinDir}/blocker-uninstall — hardened 4-phase uninstall with cooling-off & SHA-256 partner lock
 set -euo pipefail
@@ -1511,6 +1631,8 @@ RUNDIR="/run/blocker-adulte"
 OPTOUT="\${RUNDIR}/uninstall-in-progress"
 PHASE2_FLAG="\${RUNDIR}/phase2-done"
 TOKDIR="\${RUNDIR}/tokens"
+BACKUPDIR="/var/lib/blocker-adulte/backups"
+UNINSTALL_RC=0
 
 unlock_field() {
     local key="$1" file="$2"
@@ -1614,6 +1736,24 @@ gen_token() {
     printf '%s' "\${tok}"
 }
 
+restore_saved_service() {
+    local unit="$1" state_file="$2" en="" ac=""
+    [[ -f "\${state_file}" ]] || return 0
+    en="$(awk -F= '$1 == "enabled" { print $2 }' "\${state_file}" 2>/dev/null | tail -n 1 || true)"
+    ac="$(awk -F= '$1 == "active" { print $2 }' "\${state_file}" 2>/dev/null | tail -n 1 || true)"
+    if [[ "\${en}" == "1" ]]; then
+        systemctl enable "\${unit}" >/dev/null 2>&1 || true
+    elif [[ "\${en}" == "0" ]]; then
+        systemctl disable "\${unit}" >/dev/null 2>&1 || true
+    fi
+    if [[ "\${ac}" == "1" ]]; then
+        systemctl start "\${unit}" >/dev/null 2>&1 || true
+    elif [[ "\${ac}" == "0" ]]; then
+        systemctl stop "\${unit}" >/dev/null 2>&1 || true
+    fi
+    echo "Restored \${unit} pre-install state (enabled=\${en:-?}, active=\${ac:-?})."
+}
+
 phase="\${1:-}"
 token="\${2:-}"
 case "\${phase}" in
@@ -1687,7 +1827,15 @@ case "\${phase}" in
         echo "Phase 2 done (immutability lifted)."
         ;;
     3)
-        rm -f /etc/firefox/policies/policies.json /etc/opt/chrome/policies/managed/blocker-adulte.json \
+        if [[ -f "\${BACKUPDIR}/firefox-policies.json" ]]; then
+            install -d -m 0755 /etc/firefox/policies
+            command -v chattr >/dev/null 2>&1 && [[ -e /etc/firefox/policies/policies.json ]] && chattr -i /etc/firefox/policies/policies.json 2>/dev/null || true
+            install -m 0644 "\${BACKUPDIR}/firefox-policies.json" /etc/firefox/policies/policies.json
+            echo "Restored original Firefox policies.json from durable backup."
+        else
+            rm -f /etc/firefox/policies/policies.json
+        fi
+        rm -f /etc/opt/chrome/policies/managed/blocker-adulte.json \
               /etc/chromium/policies/managed/blocker-adulte.json /etc/chromium-browser/policies/managed/blocker-adulte.json \
               /etc/opt/chromium/policies/managed/blocker-adulte.json \
               /etc/brave/policies/managed/blocker-adulte.json /etc/opt/edge/policies/managed/blocker-adulte.json
@@ -1728,7 +1876,23 @@ case "\${phase}" in
         echo "Phase 3 done (files, policies, units removed)."
         ;;
     4)
-        sed -i '/blocker-adulte/d' ${profile.nftPersistFile} 2>/dev/null || true
+        NFT_PERSIST_RECORDED=""
+        [[ -f "\${BACKUPDIR}/nftables-persist.path" ]] && NFT_PERSIST_RECORDED="$(head -n 1 "\${BACKUPDIR}/nftables-persist.path" 2>/dev/null || true)"
+        for nf in ${profile.nftPersistFile} "\${NFT_PERSIST_RECORDED}"; do
+            [[ -n "\${nf}" && -f "\${nf}" ]] || continue
+            sed -i '/blocker-adulte/d' "\${nf}" 2>/dev/null || true
+        done
+        if [[ -f "\${BACKUPDIR}/nftables-persist.state" ]] && grep -q '^nftables_persist=absent$' "\${BACKUPDIR}/nftables-persist.state"; then
+            for nf in ${profile.nftPersistFile} "\${NFT_PERSIST_RECORDED}"; do
+                [[ -n "\${nf}" && -f "\${nf}" ]] || continue
+                if ! grep -qE '^[[:space:]]*[^#[:space:]]' "\${nf}"; then
+                    rm -f "\${nf}" || true
+                fi
+            done
+        elif [[ -n "\${NFT_PERSIST_RECORDED}" && ! -e "\${NFT_PERSIST_RECORDED}" && -f "\${BACKUPDIR}/nftables-persist.conf" ]]; then
+            install -d -m 0755 "$(dirname "\${NFT_PERSIST_RECORDED}")" || true
+            install -m 0644 "\${BACKUPDIR}/nftables-persist.conf" "\${NFT_PERSIST_RECORDED}" || true
+        fi
         for t in "ip blocker_adulte_nat" "inet blocker_adulte" "inet blocker_adulte_boot" \
                  "inet blocker_adulte_tunnels" "ip blocker_adulte_base_nat" "inet blocker_adulte_base"; do
             # shellcheck disable=SC2086
@@ -1738,16 +1902,18 @@ case "\${phase}" in
         rm -rf /etc/initramfs-tools/hooks/blocker-adulte /etc/initramfs-tools/scripts/init-bottom/blocker-adulte \
                /usr/lib/dracut/modules.d/99blocker-adulte \
                /etc/initcpio/install/blocker-adulte /etc/initcpio/hooks/blocker-adulte
-        if [[ -f /etc/mkinitcpio.conf.avant-blocker-adulte ]]; then
-            cp -a /etc/mkinitcpio.conf.avant-blocker-adulte /etc/mkinitcpio.conf
-            rm -f /etc/mkinitcpio.conf.avant-blocker-adulte
-        fi
-        ${isAtomic ? '# On atomic OS, leave initramfs rebuild manual (rpm-ostree initramfs --disable if enabled)' : `${profile.initramfsRebuild} 2>/dev/null || true`}
+        ${initramfsRemoval}
         command -v augenrules >/dev/null 2>&1 && augenrules --load || true
+        restore_saved_service dnsmasq.service "\${BACKUPDIR}/dnsmasq.state"
+        restore_saved_service nftables.service "\${BACKUPDIR}/nftables.state"
         rm -rf /var/lib/blocker-adulte "\${RUNDIR}" ${sbinDir}/blocker-audit ${sbinDir}/blocker-edit ${sbinDir}/blocker-os-upgrade ${sbinDir}/blocker-lockdown-user
         command -v semanage >/dev/null 2>&1 && semanage fcontext -d '/var/lib/blocker-adulte/blocklists(/.*)?' >/dev/null 2>&1 || true
         ${profile.userdelCommand} 2>/dev/null || true
         systemctl restart systemd-resolved 2>/dev/null || true
+        if [[ "\${UNINSTALL_RC}" -ne 0 ]]; then
+            echo "Phase 4 finished with errors — rerun phase 4 or repair manually." >&2
+            exit 1
+        fi
         rm -f ${sbinDir}/blocker-uninstall
         echo "Phase 4 done — SafeZone fully removed."
         ;;
@@ -1847,20 +2013,17 @@ run_latehook() {
 }
 __SZ_EOF__
 ${config.mkinitcpioHook ? `if [[ -f /etc/mkinitcpio.conf ]]; then
-    MKINITCPIO_BACKUP_CREATED=0
-    if [[ ! -f /etc/mkinitcpio.conf.avant-blocker-adulte ]]; then
-        cp -a /etc/mkinitcpio.conf /etc/mkinitcpio.conf.avant-blocker-adulte
-        MKINITCPIO_BACKUP_CREATED=1
-    fi
+    MKINITCPIO_CHANGED=0
     if ! grep -qE '^HOOKS=.*\\bblocker-adulte\\b' /etc/mkinitcpio.conf; then
+        cp -a /etc/mkinitcpio.conf "\${TX_STAGE}/mkinitcpio.conf.orig"
         sed -i -E 's/^(HOOKS=\\(.*)\\)/\\1 blocker-adulte)/' /etc/mkinitcpio.conf
+        MKINITCPIO_CHANGED=1
     fi
     if command -v mkinitcpio >/dev/null 2>&1; then
         if ! mkinitcpio -P; then
-            echo "[initramfs] ERROR: mkinitcpio -P failed; restoring /etc/mkinitcpio.conf backup." >&2
-            cp -a /etc/mkinitcpio.conf.avant-blocker-adulte /etc/mkinitcpio.conf || true
-            if [[ "\${MKINITCPIO_BACKUP_CREATED}" -eq 1 ]]; then
-                rm -f /etc/mkinitcpio.conf.avant-blocker-adulte || true
+            echo "[initramfs] ERROR: mkinitcpio -P failed; restoring /etc/mkinitcpio.conf." >&2
+            if [[ "\${MKINITCPIO_CHANGED}" -eq 1 && -f "\${TX_STAGE}/mkinitcpio.conf.orig" ]]; then
+                cp -a "\${TX_STAGE}/mkinitcpio.conf.orig" /etc/mkinitcpio.conf || true
             fi
             exit 1
         fi
@@ -2497,6 +2660,33 @@ fi
 install -d -m 0755 /etc/blocker-adulte ${libDir} ${shareDir}/policies ${shareDir}/extras /var/lib/blocker-adulte/blocklists /run/blocker-adulte ${sbinDir}
 install -d -m 0700 /var/lib/blocker-adulte/baseline
 install -d -m 0755 /etc/nftables /etc/dnsmasq.d /etc/systemd/resolved.conf.d /etc/audit/rules.d
+
+# Durable backups of the pre-existing user state (created once, preserved across
+# reinstalls and restored on uninstall). Rollback removes them on failed fresh install.
+BACKUP_DIR="/var/lib/blocker-adulte/backups"
+if [[ ! -f "\${BACKUP_DIR}/initialized" ]]; then
+    install -d -m 0700 "\${BACKUP_DIR}"
+    if [[ -e /etc/firefox/policies/policies.json ]]; then
+        cp -a /etc/firefox/policies/policies.json "\${BACKUP_DIR}/firefox-policies.json"
+        chmod 0600 "\${BACKUP_DIR}/firefox-policies.json"
+        echo "firefox_policies=present" > "\${BACKUP_DIR}/firefox-policies.state"
+    else
+        echo "firefox_policies=absent" > "\${BACKUP_DIR}/firefox-policies.state"
+    fi
+    printf '%s\\n' "\${TX_NFT_MAIN}" > "\${BACKUP_DIR}/nftables-persist.path"
+    if [[ -e "\${TX_NFT_MAIN}" ]]; then
+        cp -a "\${TX_NFT_MAIN}" "\${BACKUP_DIR}/nftables-persist.conf"
+        chmod 0600 "\${BACKUP_DIR}/nftables-persist.conf"
+        echo "nftables_persist=present" > "\${BACKUP_DIR}/nftables-persist.state"
+    else
+        echo "nftables_persist=absent" > "\${BACKUP_DIR}/nftables-persist.state"
+    fi
+    printf 'enabled=%s\\nactive=%s\\n' "\${TX_DNSMASQ_ENABLED}" "\${TX_DNSMASQ_ACTIVE}" > "\${BACKUP_DIR}/dnsmasq.state"
+    printf 'enabled=%s\\nactive=%s\\n' "\${TX_NFTABLES_ENABLED}" "\${TX_NFTABLES_ACTIVE}" > "\${BACKUP_DIR}/nftables.state"
+    chmod 0600 "\${BACKUP_DIR}"/*.state "\${BACKUP_DIR}/nftables-persist.path" 2>/dev/null || true
+    : > "\${BACKUP_DIR}/initialized"
+    chmod 0600 "\${BACKUP_DIR}/initialized" 2>/dev/null || true
+fi
 
 echo "[3/8] Writing hardened configuration, baseline snapshot & blocklists..."
 # Clear any chattr +i left by a prior SafeZone install so re-installs are idempotent

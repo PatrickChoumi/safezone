@@ -1462,10 +1462,22 @@ if [[ "$1" == "unmask" ]]; then echo "UNMASK: $2" >> "${logFile}"; exit 0; fi
       .replaceAll('/etc/opt/edge', path.join(root, 'etc/opt/edge'))
       .replaceAll('/home/*', `${path.join(root, 'home')}/*`);
 
+  fs.mkdirSync(path.join(root, 'etc/firefox/policies'), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, 'etc/firefox/policies/policies.json'),
+    JSON.stringify({ policies: { SearchBar: 'use-address-bar', Preferences: { 'browser.startup.homepage': 'https://example.org' } } }) + '\n'
+  );
   const f = writeExec(path.join(sbox, 'apply-policies.sh'), patchRoot(bg.buildApplyPoliciesScript(false)));
   const env = { ...process.env, PATH: `${mockBin}:${process.env.PATH}` };
   assert(spawnSync('bash', [f], { env, encoding: 'utf8' }).status === 0, 'blocker-apply-policies exits 0');
   assert(fs.existsSync(path.join(root, 'etc/firefox/policies/policies.json')), 'apply-policies deployed native Firefox policy');
+  const mergedPol = JSON.parse(fs.readFileSync(path.join(root, 'etc/firefox/policies/policies.json'), 'utf8'));
+  assert(
+    mergedPol.policies.SearchBar === 'use-address-bar' &&
+      mergedPol.policies.Preferences['browser.startup.homepage'] === 'https://example.org' &&
+      mergedPol.policies.DNSOverHTTPS.Enabled === false,
+    'apply-policies merges existing Firefox policies.json keys while overriding enforced keys'
+  );
   assert(fs.existsSync(path.join(root, 'etc/chromium-browser/policies/managed/blocker-adulte.json')), 'apply-policies deployed Ubuntu Chromium policy path');
   assert(!fs.existsSync(path.join(root, 'home/alice/.var/app/org.mozilla.firefox/.mozilla/firefox/policies.json')), 'apply-policies does not create bogus per-user Flatpak Firefox copy');
   assert(!fs.existsSync(path.join(root, 'home/alice/.var/app/com.brave.Browser/config/brave/policies/managed/blocker-adulte.json')), 'apply-policies does not create bogus per-user Flatpak Brave copy');
@@ -1739,8 +1751,17 @@ echo '0.0.0.0'
     fs.mkdirSync(path.join(root, 'home'), { recursive: true });
     fs.mkdirSync(path.join(root, 'usr/sbin'), { recursive: true });
     // Simulate a running systemd inside the sandbox so Alpine fail-fast/guards never depend on the host
+    fs.mkdirSync(path.join(root, 'etc/firefox/policies'), { recursive: true });
     fs.mkdirSync(path.join(root, 'run/systemd/system'), { recursive: true });
     fs.writeFileSync(path.join(root, 'etc/hosts'), '127.0.0.1 localhost\n');
+    const origFirefoxPolicy =
+      JSON.stringify({
+        policies: {
+          SearchBar: 'use-address-bar',
+          Preferences: { 'browser.startup.homepage': 'https://example.org' },
+        },
+      }) + '\n';
+    fs.writeFileSync(path.join(root, 'etc/firefox/policies/policies.json'), origFirefoxPolicy);
     if (fam === 'arch') {
       fs.writeFileSync(path.join(root, 'etc/mkinitcpio.conf'), 'HOOKS=(base udev autodetect modconf block filesystems keyboard fsck)\n');
     }
@@ -1784,6 +1805,26 @@ echo '0.0.0.0'
     assert(fs.existsSync(path.join(root, 'etc/NetworkManager/dispatcher.d/90-blocker-adulte')), `e2e:${fam}: NM dispatcher deployed`);
     assert(fs.existsSync(path.join(root, 'etc/opensnitchd/rules/sz-deny-tor-stack.json')), `e2e:${fam}: OpenSnitch rules auto-deployed`);
     assert(fs.existsSync(path.join(root, 'etc/chromium-browser/policies/managed/blocker-adulte.json')), `e2e:${fam}: Ubuntu Chromium policy deployed`);
+    const deployedFirefox = JSON.parse(fs.readFileSync(path.join(root, 'etc/firefox/policies/policies.json'), 'utf8'));
+    assert(
+      deployedFirefox.policies &&
+        deployedFirefox.policies.DNSOverHTTPS &&
+        deployedFirefox.policies.DNSOverHTTPS.Enabled === false &&
+        deployedFirefox.policies.Proxy &&
+        deployedFirefox.policies.Proxy.Mode === 'system' &&
+        deployedFirefox.policies.SearchBar === 'use-address-bar' &&
+        deployedFirefox.policies.Preferences &&
+        deployedFirefox.policies.Preferences['browser.startup.homepage'] === 'https://example.org' &&
+        deployedFirefox.policies.Preferences['network.trr.mode'].Value === 5,
+      `e2e:${fam}: Firefox policy merges existing user keys while enforcing SafeZone keys`
+    );
+    assert(
+      fs.readFileSync(path.join(root, 'var/lib/blocker-adulte/backups/firefox-policies.json'), 'utf8') === origFirefoxPolicy &&
+        fs.existsSync(path.join(root, 'var/lib/blocker-adulte/backups/dnsmasq.state')) &&
+        fs.existsSync(path.join(root, 'var/lib/blocker-adulte/backups/nftables.state')) &&
+        fs.existsSync(path.join(root, 'var/lib/blocker-adulte/backups/nftables-persist.conf')),
+      `e2e:${fam}: durable backups of Firefox policy, nftables persist and service states created`
+    );
     assert(fs.existsSync(path.join(root, libBase, 'blocker-selfheal')), `e2e:${fam}: blocker-selfheal installed`);
     assert(fs.existsSync(path.join(root, sbinBase, 'blocker-edit')), `e2e:${fam}: blocker-edit installed`);
     const resolverUnit = path.join(root, 'etc/systemd/system/blocker-resolver.service');
@@ -1801,7 +1842,7 @@ echo '0.0.0.0'
     if (fam === 'arch') {
       const mkConf = fs.readFileSync(path.join(root, 'etc/mkinitcpio.conf'), 'utf8');
       assert(mkConf.includes('blocker-adulte'), `e2e:arch: blocker-adulte hook added to HOOKS`);
-      assert(fs.existsSync(path.join(root, 'etc/mkinitcpio.conf.avant-blocker-adulte')), `e2e:arch: mkinitcpio.conf backup created`);
+      assert(!fs.existsSync(path.join(root, 'etc/mkinitcpio.conf.avant-blocker-adulte')), `e2e:arch: no stale mkinitcpio backup created`);
       assert(log.includes('mkinitcpio: -P'), `e2e:arch: mkinitcpio -P executed`);
     }
     if (isAtomic) {
@@ -1810,12 +1851,17 @@ echo '0.0.0.0'
       assert(fs.existsSync(path.join(root, 'etc/dracut.conf.d/99-blocker-adulte.conf')), `e2e:atomic: dracut drop-in created`);
     }
 
-    // Full 4-phase uninstall cycle on debian & atomic
-    if (fam === 'debian' || fam === 'atomic') {
+    // Full 4-phase uninstall cycle on debian, atomic & arch
+    if (fam === 'debian' || fam === 'atomic' || fam === 'arch') {
       const uninstPath = path.join(root, sbinBase, 'blocker-uninstall');
       // Make installed uninstall script sandbox-safe (it already has rewritten paths from installer!)
       const uninstContent = rewritePaths(bg.buildHardenedUninstallScript(cfg), root);
       writeExec(uninstPath, uninstContent);
+      if (fam === 'arch') {
+        // Simulate a user change made after install: must survive uninstall (only the hook token is removed)
+        const mkNow = fs.readFileSync(path.join(root, 'etc/mkinitcpio.conf'), 'utf8');
+        fs.writeFileSync(path.join(root, 'etc/mkinitcpio.conf'), mkNow.replace('blocker-adulte)', 'blocker-adulte btrfs)'));
+      }
 
       for (const phase of ['1', '2', '3', '4']) {
         const rTok = spawnSync('bash', [uninstPath, phase], { env, encoding: 'utf8' });
@@ -1823,6 +1869,9 @@ echo '0.0.0.0'
         assert(rTok.status === 0 && Boolean(tm), `e2e:${fam}: uninstall phase ${phase} issued token`);
         const rDo = spawnSync('bash', [uninstPath, phase, tm[1]], { env, encoding: 'utf8' });
         assert(rDo.status === 0 && rDo.stdout.includes(`Phase ${phase} done`), `e2e:${fam}: uninstall phase ${phase} completed`);
+        if (fam === 'arch' && phase === '4') {
+          assert(rDo.stdout.includes('mkinitcpio -P rebuilt initramfs without blocker-adulte hook'), 'e2e:arch: uninstall rebuilds initramfs after stripping hook');
+        }
       }
 
       // Assert ZERO critical leftovers & user's nftables rule preserved
@@ -1839,7 +1888,6 @@ echo '0.0.0.0'
         'etc/opensnitchd/rules/sz-deny-proxies.json',
         'etc/audit/rules.d/blocker-adulte.rules',
         'etc/systemd/system/blocker-resolver.service',
-        'etc/firefox/policies/policies.json',
         'etc/chromium-browser/policies/managed/blocker-adulte.json',
         'var/lib/blocker-adulte',
         'run/blocker-adulte',
@@ -1850,12 +1898,33 @@ echo '0.0.0.0'
       ]) {
         assert(!fs.existsSync(path.join(root, gone)), `e2e:${fam}: uninstall removed /${gone}`);
       }
+      assert(
+        fs.readFileSync(path.join(root, 'etc/firefox/policies/policies.json'), 'utf8') === origFirefoxPolicy,
+        `e2e:${fam}: uninstall restored original Firefox policies.json byte-for-byte`
+      );
+      const unLog = fs.readFileSync(cmdLog, 'utf8');
+      assert(
+        unLog.includes('systemctl: enable dnsmasq.service') &&
+          unLog.includes('systemctl: start dnsmasq.service') &&
+          unLog.includes('systemctl: start nftables.service'),
+        `e2e:${fam}: uninstall restored pre-install dnsmasq/nftables service state`
+      );
       if (fam === 'debian') {
         assert(!fs.existsSync(path.join(root, 'etc/initramfs-tools/hooks/blocker-adulte')), 'e2e:debian: uninstall removed initramfs hook');
         assert(!fs.existsSync(path.join(root, 'etc/initramfs-tools/scripts/init-bottom/blocker-adulte')), 'e2e:debian: uninstall removed init-bottom hook');
-      } else {
+      } else if (fam === 'atomic') {
         assert(!fs.existsSync(path.join(root, 'etc/dracut.conf.d/99-blocker-adulte.conf')), 'e2e:atomic: uninstall removed dracut drop-in');
         assert(!fs.existsSync(path.join(root, 'usr/local/sbin/blocker-os-upgrade')), 'e2e:atomic: uninstall removed blocker-os-upgrade');
+      } else {
+        const mkAfter = fs.readFileSync(path.join(root, 'etc/mkinitcpio.conf'), 'utf8');
+        assert(
+          mkAfter.startsWith('HOOKS=(') &&
+            mkAfter.includes('btrfs') &&
+            !mkAfter.includes('blocker-adulte') &&
+            !fs.existsSync(path.join(root, 'etc/mkinitcpio.conf.avant-blocker-adulte')),
+          'e2e:arch: uninstall strips only blocker-adulte from HOOKS, preserves later user changes, no stale backup'
+        );
+        assert(!fs.existsSync(path.join(root, 'etc/initcpio/hooks/blocker-adulte')) && !fs.existsSync(path.join(root, 'etc/initcpio/install/blocker-adulte')), 'e2e:arch: uninstall removed initcpio hook files');
       }
       const nftAfter = fs.readFileSync(path.join(root, nftPersist), 'utf8');
       assert(nftAfter.includes('flush ruleset') && !nftAfter.includes('blocker-adulte'), `e2e:${fam}: nftPersistFile cleaned while keeping user rules`);
@@ -2458,9 +2527,10 @@ exec /usr/bin/install "$@"
     assert(
       manualArch.includes('/etc/initcpio/install/blocker-adulte') &&
         manualArch.includes('/etc/initcpio/hooks/blocker-adulte') &&
-        manualArch.includes('cp -a /etc/mkinitcpio.conf.avant-blocker-adulte /etc/mkinitcpio.conf') &&
-        !manualArch.includes('sudo rm -rf /etc/mkinitcpio.conf.avant-blocker-adulte'),
-      'manual arch uninstall restores mkinitcpio.conf backup before deleting it'
+        manualArch.includes('Remove only the blocker-adulte token from HOOKS') &&
+        manualArch.includes('sudo mkinitcpio -P') &&
+        !manualArch.includes('cp -a /etc/mkinitcpio.conf.avant-blocker-adulte /etc/mkinitcpio.conf'),
+      'manual arch uninstall strips only the SafeZone hook then rebuilds initramfs (no stale backup restore)'
     );
     const manualDeb = gn.buildManualUninstallProcedure({ ...rp.DEFAULT_CONFIG, osFamily: 'debian' }, 'en');
     assert(
@@ -2757,7 +2827,12 @@ section('5. Evaluator & validator unit tests');
     'rollback snapshots, restores and verifies blocker-* units and nftables tables for existing installs (C2)'
   );
   const archInst = bg.buildSelfContainedInstaller({ ...rp.DEFAULT_CONFIG, osFamily: 'arch', mkinitcpioHook: true }, PERSONAL);
-  assert(archInst.includes('/etc/mkinitcpio.conf.avant-blocker-adulte') && archInst.includes('run_latehook()'), 'arch installer edits mkinitcpio.conf with backup and uses run_latehook');
+  assert(
+    archInst.includes('run_latehook()') &&
+      archInst.includes('${TX_STAGE}/mkinitcpio.conf.orig') &&
+      !archInst.includes('cp -a /etc/mkinitcpio.conf /etc/mkinitcpio.conf.avant-blocker-adulte'),
+    'arch installer edits mkinitcpio.conf with staged backup (no persistent backup file) and uses run_latehook'
+  );
   assert(
     debInst.includes('if command -v update-initramfs >/dev/null 2>&1; then TX_INITRAMFS_TOUCHED=1; fi'),
     'debian installer marks initramfs touched only when update-initramfs is available'
