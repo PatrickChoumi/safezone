@@ -395,6 +395,25 @@ export const UPSTREAM_PRESETS: UpstreamPreset[] = [
   },
 ];
 
+// Official Google country/region domains (https://www.google.com/supported_domains)
+const GOOGLE_SAFESEARCH_TLDS = [
+  'ad', 'ae', 'com.af', 'com.ag', 'com.ai', 'al', 'am', 'co.ao', 'com.ar', 'as', 'at', 'com.au',
+  'az', 'ba', 'com.bd', 'be', 'bf', 'bg', 'com.bh', 'bi', 'bj', 'com.bn', 'com.bo', 'com.br', 'bs',
+  'bt', 'co.bw', 'by', 'com.bz', 'ca', 'cd', 'cf', 'cg', 'ch', 'ci', 'co.ck', 'cl', 'cm', 'com.co',
+  'co.cr', 'com.cu', 'cv', 'com.cy', 'cz', 'de', 'dj', 'dk', 'dm', 'com.do', 'dz', 'com.ec', 'ee',
+  'com.eg', 'es', 'com.et', 'fi', 'com.fj', 'fm', 'fr', 'ga', 'ge', 'gg', 'com.gh', 'com.gi', 'gl',
+  'gm', 'gr', 'com.gt', 'gy', 'com.hk', 'hn', 'hr', 'ht', 'hu', 'co.id', 'ie', 'co.il', 'im',
+  'co.in', 'iq', 'is', 'it', 'je', 'com.jm', 'jo', 'co.jp', 'co.ke', 'com.kh', 'ki', 'kg', 'co.kr',
+  'com.kw', 'kz', 'la', 'com.lb', 'li', 'lk', 'co.ls', 'lt', 'lu', 'lv', 'com.ly', 'co.ma', 'md',
+  'me', 'mg', 'mk', 'ml', 'com.mm', 'mn', 'ms', 'com.mt', 'mu', 'mv', 'mw', 'com.mx', 'com.my',
+  'co.mz', 'com.na', 'com.ng', 'com.ni', 'ne', 'nl', 'no', 'com.np', 'nr', 'nu', 'co.nz', 'com.om',
+  'com.pa', 'com.pe', 'com.pg', 'com.ph', 'com.pk', 'pl', 'pn', 'com.pr', 'ps', 'pt', 'com.py',
+  'com.qa', 'ro', 'ru', 'rw', 'com.sa', 'com.sb', 'sc', 'se', 'com.sg', 'sh', 'si', 'sk', 'com.sl',
+  'sn', 'so', 'sm', 'sr', 'st', 'com.sv', 'td', 'tg', 'co.th', 'com.tj', 'tl', 'tm', 'tn', 'to',
+  'com.tr', 'tt', 'com.tw', 'co.tz', 'com.ua', 'co.ug', 'co.uk', 'com.uy', 'co.uz', 'com.vc',
+  'co.ve', 'co.vi', 'com.vn', 'vu', 'ws', 'rs', 'co.za', 'co.zm', 'co.zw',
+];
+
 // Verified official DNS VIP SafeSearch entries ONLY (removed Yandex — no universal DNS VIP guarantee)
 export const SAFESEARCH_ENTRIES: SafeSearchEntry[] = [
   {
@@ -402,14 +421,9 @@ export const SAFESEARCH_ENTRIES: SafeSearchEntry[] = [
     strictHost: 'forcesafesearch.google.com',
     sampleIpv4: '216.239.38.120',
     domains: [
-      'www.google.com', 'www.google.fr', 'www.google.be', 'www.google.ch', 'www.google.ca',
-      'www.google.co.uk', 'www.google.de', 'www.google.es', 'www.google.it', 'www.google.nl',
-      'www.google.pt', 'www.google.pl', 'www.google.com.br', 'www.google.com.au', 'www.google.co.in',
-      'www.google.co.jp', 'www.google.ru', 'www.google.com.mx', 'www.google.se', 'www.google.dk',
-      'www.google.no', 'www.google.fi', 'www.google.at', 'www.google.ie', 'www.google.gr',
-      'www.google.cz', 'www.google.ro', 'www.google.hu', 'www.google.com.tr', 'www.google.co.za',
-      'www.google.com.ar', 'www.google.cl', 'www.google.com.co', 'www.google.dz', 'www.google.co.ma',
-      'www.google.tn', 'www.google.sn', 'www.google.ci',
+      'google.com',
+      'www.google.com',
+      ...GOOGLE_SAFESEARCH_TLDS.flatMap((tld) => [`www.google.${tld}`, `google.${tld}`]),
     ],
   },
   {
@@ -632,6 +646,7 @@ export const PROTECTED_FILES = [
   '/etc/firefox/policies/policies.json',
   '/etc/opt/chrome/policies/managed/blocker-adulte.json',
   '/etc/chromium/policies/managed/blocker-adulte.json',
+  '/etc/chromium-browser/policies/managed/blocker-adulte.json',
   '/etc/opt/chromium/policies/managed/blocker-adulte.json',
   '/etc/brave/policies/managed/blocker-adulte.json',
   '/etc/opt/edge/policies/managed/blocker-adulte.json',

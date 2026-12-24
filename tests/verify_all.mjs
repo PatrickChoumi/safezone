@@ -729,7 +729,23 @@ for (const prof of PROFILES) {
   assert(r.status === 0 && r.stdout.includes('4 engine(s) locked'), 'blocker-safesearch locks 4 verified engines');
   assert(ssOut.includes('address=/www2.bing.com/216.239.38.120'), 'blocker-safesearch includes www2.bing.com');
   assert(ssOut.includes('address=/www.google.com/2001:4860:4802:32::78'), 'blocker-safesearch includes IPv6 VIP');
+  assert(ssOut.includes('address=/google.com/'), 'blocker-safesearch covers bare google.com');
+  assert(ssOut.includes('address=/google.cm/') && ssOut.includes('address=/google.com.ng/') && ssOut.includes('address=/google.com.eg/'), 'blocker-safesearch covers Google country domains');
   assert(!ssOut.includes('yandex'), 'blocker-safesearch excludes Yandex');
+
+  // 4.6: one engine failing DNS must keep its previous entries (per-engine preservation)
+  writeExec(
+    path.join(mockBin, 'dig'),
+    `#!/usr/bin/env bash\nif [[ "$*" == *"strict.bing.com"* ]]; then exit 0; fi\nif echo "$*" | grep -q -- '-tAAAA'; then echo '2001:4860:4802:32::78'; else echo '216.239.38.120'; fi\n`
+  );
+  const rPartial = spawnSync('bash', [f], {
+    env: { ...process.env, PATH: `${mockBin}:${process.env.PATH}` },
+    encoding: 'utf8',
+  });
+  const ssPartial = fs.readFileSync(path.join(stateDir, 'blocklists', '05-safesearch.conf'), 'utf8');
+  assert(rPartial.status === 0 && rPartial.stderr.includes('strict.bing.com did not resolve; preserving previous entries'), 'blocker-safesearch preserves failed engine entries');
+  assert(ssPartial.includes('address=/www2.bing.com/216.239.38.120') && ssPartial.includes('preserved from previous run'), 'blocker-safesearch keeps previous Bing rules when Bing resolution fails');
+  assert(ssPartial.includes('address=/www.google.com/') && rPartial.stdout.includes('3 refreshed, 1 preserved'), 'blocker-safesearch still refreshes other engines and reports preservation');
 }
 
 // 4e. blocker-os-upgrade trap cleanup test (even when rpm-ostree fails!)
@@ -1450,6 +1466,7 @@ if [[ "$1" == "unmask" ]]; then echo "UNMASK: $2" >> "${logFile}"; exit 0; fi
   const env = { ...process.env, PATH: `${mockBin}:${process.env.PATH}` };
   assert(spawnSync('bash', [f], { env, encoding: 'utf8' }).status === 0, 'blocker-apply-policies exits 0');
   assert(fs.existsSync(path.join(root, 'etc/firefox/policies/policies.json')), 'apply-policies deployed native Firefox policy');
+  assert(fs.existsSync(path.join(root, 'etc/chromium-browser/policies/managed/blocker-adulte.json')), 'apply-policies deployed Ubuntu Chromium policy path');
   assert(!fs.existsSync(path.join(root, 'home/alice/.var/app/org.mozilla.firefox/.mozilla/firefox/policies.json')), 'apply-policies does not create bogus per-user Flatpak Firefox copy');
   assert(!fs.existsSync(path.join(root, 'home/alice/.var/app/com.brave.Browser/config/brave/policies/managed/blocker-adulte.json')), 'apply-policies does not create bogus per-user Flatpak Brave copy');
   const polLog1 = fs.readFileSync(logFile, 'utf8');
@@ -1669,6 +1686,7 @@ echo '0.0.0.0'
       ['/etc/audit/rules.d', path.join(root, 'etc/audit/rules.d')],
       ['/etc/firefox/policies', path.join(root, 'etc/firefox/policies')],
       ['/etc/opt/chrome/policies', path.join(root, 'etc/opt/chrome/policies')],
+      ['/etc/chromium-browser/policies', path.join(root, 'etc/chromium-browser/policies')],
       ['/etc/chromium/policies', path.join(root, 'etc/chromium/policies')],
       ['/etc/opt/chromium/policies', path.join(root, 'etc/opt/chromium/policies')],
       ['/etc/brave/policies', path.join(root, 'etc/brave/policies')],
@@ -1765,6 +1783,7 @@ echo '0.0.0.0'
     assert(fs.existsSync(path.join(root, 'etc/nftables/blocker-adulte-boot.nft')), `e2e:${fam}: boot nft ruleset created`);
     assert(fs.existsSync(path.join(root, 'etc/NetworkManager/dispatcher.d/90-blocker-adulte')), `e2e:${fam}: NM dispatcher deployed`);
     assert(fs.existsSync(path.join(root, 'etc/opensnitchd/rules/sz-deny-tor-stack.json')), `e2e:${fam}: OpenSnitch rules auto-deployed`);
+    assert(fs.existsSync(path.join(root, 'etc/chromium-browser/policies/managed/blocker-adulte.json')), `e2e:${fam}: Ubuntu Chromium policy deployed`);
     assert(fs.existsSync(path.join(root, libBase, 'blocker-selfheal')), `e2e:${fam}: blocker-selfheal installed`);
     assert(fs.existsSync(path.join(root, sbinBase, 'blocker-edit')), `e2e:${fam}: blocker-edit installed`);
     const resolverUnit = path.join(root, 'etc/systemd/system/blocker-resolver.service');
@@ -1821,6 +1840,7 @@ echo '0.0.0.0'
         'etc/audit/rules.d/blocker-adulte.rules',
         'etc/systemd/system/blocker-resolver.service',
         'etc/firefox/policies/policies.json',
+        'etc/chromium-browser/policies/managed/blocker-adulte.json',
         'var/lib/blocker-adulte',
         'run/blocker-adulte',
         libBase,
