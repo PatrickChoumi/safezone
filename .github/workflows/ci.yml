@@ -22,6 +22,9 @@ jobs:
             npm install --no-audit --no-fund
           fi
 
+      - name: Verify Bash script templates are in sync with src/data/scripts
+        run: npm run check:scripts
+
       - name: TypeScript type check
         run: npm run lint
 
@@ -35,6 +38,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y shellcheck nftables dnsmasq-base
+
+      - name: ShellCheck Bash script templates directly
+        run: shellcheck -S warning src/data/scripts/*.sh
 
       - name: ShellCheck generated bash scripts
         run: |

@@ -1,6 +1,10 @@
 name: SafeZone Real VM Tests (QEMU/KVM)
 
 on:
+  schedule:
+    # Weekly real-VM sweep (Sunday 03:17 UTC). Scheduled runs only execute
+    # from the repository's default branch and use the default inputs (all).
+    - cron: "17 3 * * 0"
   workflow_dispatch:
     inputs:
       family:

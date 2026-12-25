@@ -231,6 +231,182 @@ check_virtual_dns() {
     cleanup_virtual_dns
 }
 
+# Section 5: while blocker-list-update holds list-update-in-progress, guard must
+# not restart dnsmasq even if it is unresponsive (simulating slow list loading).
+# A stale lock (>15 min, crashed updater) must still allow repair.
+wait_for_resolver_grace() {
+    local mono now age wait_s i
+    for i in $(seq 1 70); do
+        mono="$(systemctl show -p ActiveEnterTimestampMonotonic --value blocker-resolver.service 2>/dev/null || true)"
+        now="$(awk '{printf "%.0f", $1 * 1000000}' /proc/uptime 2>/dev/null || echo 0)"
+        if [[ "${mono}" =~ ^[1-9][0-9]*$ && "${now}" =~ ^[0-9]+$ ]]; then
+            age=$((now - mono))
+            [[ "${age}" -lt 0 ]] && age=0
+            if [[ "${age}" -ge 62000000 ]]; then
+                return 0
+            fi
+            wait_s=$(((62000000 - age + 999999) / 1000000))
+            [[ "${wait_s}" -gt 65 ]] && wait_s=65
+            sleep "${wait_s}"
+        else
+            sleep 5
+        fi
+    done
+}
+
+check_guard_list_lock() {
+    local tag="$1"
+    local lock="/var/lib/blocker-adulte/list-update-in-progress"
+    local svc="blocker-resolver.service"
+    local guard="${LIB_DIR}/blocker-guard"
+    local pid1 pid2 pid3 i
+    local out_fresh="${LOG_DIR}/${FAMILY}-guard-lock-fresh.log"
+    local out_stale="${LOG_DIR}/${FAMILY}-guard-lock-stale.log"
+
+    if ! command -v timeout >/dev/null 2>&1; then
+        fail "${tag}: timeout binary missing, cannot run guard lock VM test"
+        return 0
+    fi
+    systemctl stop blocker-guard.service 2>/dev/null || true
+    systemctl stop blocker-selfheal.timer blocker-list-update.timer 2>/dev/null || true
+    systemctl start "${svc}" 2>/dev/null || true
+    for i in $(seq 1 30); do
+        dig +short +time=1 +tries=1 @127.0.0.1 dns.google >/dev/null 2>&1 && break
+        sleep 1
+    done
+    wait_for_resolver_grace
+    pid1="$(systemctl show -p MainPID --value "${svc}" 2>/dev/null || echo 0)"
+    if [[ ! "${pid1}" =~ ^[1-9][0-9]*$ ]]; then
+        fail "${tag}: resolver has no MainPID before guard lock test"
+        systemctl start blocker-guard.service blocker-selfheal.timer blocker-list-update.timer 2>/dev/null || true
+        return 0
+    fi
+
+    : > "${lock}"
+    kill -STOP "${pid1}" 2>/dev/null || true
+    timeout -k 2 8 bash "${guard}" >"${out_fresh}" 2>&1 || true
+    pid2="$(systemctl show -p MainPID --value "${svc}" 2>/dev/null || echo 0)"
+    if [[ "${pid2}" == "${pid1}" ]] && ! grep -q "unresponsive to DNS probe, restarting" "${out_fresh}"; then
+        pass "${tag}: guard did not restart dnsmasq while fresh list-update lock held"
+    else
+        fail "${tag}: guard restarted dnsmasq despite fresh list-update lock (pid ${pid1} -> ${pid2})"
+    fi
+
+    touch -d '20 minutes ago' "${lock}" 2>/dev/null || touch -t 200001010000 "${lock}" 2>/dev/null || true
+    local fake_bin="/tmp/sz-guard-logger-bin"
+    mkdir -p "${fake_bin}"
+    cat > "${fake_bin}/logger" <<EOF
+#!/usr/bin/env bash
+printf '%s\\n' "\$*" >> "${out_stale}.logger"
+EOF
+    chmod 0755 "${fake_bin}/logger"
+    rm -f "${out_stale}.logger"
+    PATH="${fake_bin}:${PATH}" bash "${guard}" >"${out_stale}" 2>&1 &
+    local gpid=$!
+    for i in $(seq 1 40); do
+        grep -q "unresponsive to DNS probe, restarting" "${out_stale}.logger" 2>/dev/null && break
+        sleep 0.5
+    done
+    # SIGCONT lets systemd deliver the queued SIGTERM so the restart completes.
+    kill -CONT "${pid1}" 2>/dev/null || true
+    pid3=""
+    for i in $(seq 1 30); do
+        pid3="$(systemctl show -p MainPID --value "${svc}" 2>/dev/null || echo 0)"
+        if [[ "${pid3}" =~ ^[1-9][0-9]*$ && "${pid3}" != "${pid1}" ]]; then
+            break
+        fi
+        sleep 0.5
+    done
+    kill -TERM "${gpid}" 2>/dev/null || true
+    wait "${gpid}" 2>/dev/null || true
+    rm -rf "${fake_bin}"
+    if [[ "${pid3}" =~ ^[1-9][0-9]*$ && "${pid3}" != "${pid1}" ]]; then
+        pass "${tag}: guard repairs unresponsive dnsmasq once list-update lock is stale"
+    else
+        cat "${out_stale}" "${out_stale}.logger" >&2 2>/dev/null || true
+        fail "${tag}: guard ignored stale list-update lock and did not restart dnsmasq (pid ${pid1} -> ${pid3:-none})"
+    fi
+
+    rm -f "${lock}"
+    kill -CONT "${pid1}" 2>/dev/null || true
+    systemctl restart "${svc}" 2>/dev/null || true
+    for i in $(seq 1 30); do
+        dig +short +time=1 +tries=1 @127.0.0.1 dns.google >/dev/null 2>&1 && break
+        sleep 1
+    done
+    systemctl start blocker-guard.service blocker-selfheal.timer blocker-list-update.timer 2>/dev/null || true
+    if systemctl is-active --quiet "${svc}" && systemctl is-active --quiet blocker-guard.service; then
+        pass "${tag}: resolver and guard restored after list-update lock test"
+    else
+        fail "${tag}: resolver or guard not active after list-update lock test"
+    fi
+}
+
+# Section 5: blocker-audit must surface the persisted last-success date and a
+# lost list source (or rejected refresh) from list-update-status, without
+# turning warnings into failures. Uses the real installed audit script while
+# temporarily replacing the status file, then restores the original state.
+check_list_status_audit() {
+    local tag="$1"
+    local status="/var/lib/blocker-adulte/list-update-status"
+    local backup="/tmp/sz-list-status-backup.$$"
+    local out="${LOG_DIR}/${FAMILY}-list-status-audit.log"
+    local tmp="${status}.sz-test.$$"
+    local had_status=0 rc=0
+
+    if [[ -f "${status}" ]]; then
+        cp -a "${status}" "${backup}" || {
+            fail "${tag}: could not back up ${status}"
+            return 0
+        }
+        had_status=1
+    fi
+    install -d -m 0755 /var/lib/blocker-adulte
+    cat > "${tmp}" <<'EOF'
+LAST_ATTEMPT="2026-01-03T04:05:06Z"
+LAST_SUCCESS="2026-01-02T03:04:05Z"
+LAST_RESULT="rejected-shrink"
+LAST_DETAIL="suspicious drop 1200 < 50% of 3000"
+LAST_SOURCES_TOTAL="2"
+LAST_SOURCES_FAILED="1"
+LAST_FAILED_URLS="https://down.example/list.txt"
+LAST_RULES="0"
+EOF
+    install -m 0644 "${tmp}" "${status}"
+    rm -f "${tmp}"
+    set +e
+    bash "${SBIN_DIR}/blocker-audit" >"${out}" 2>&1
+    rc=$?
+    set -e
+    if [[ "${rc}" -eq 0 ]]; then
+        pass "${tag}: blocker-audit exits 0 despite list-update warnings"
+    else
+        fail "${tag}: blocker-audit failed with synthetic list status (exit ${rc})"
+    fi
+    if grep -q 'last success: 2026-01-02T03:04:05Z' "${out}"; then
+        pass "${tag}: blocker-audit displays last list-update success date"
+    else
+        fail "${tag}: blocker-audit missing last list-update success date"
+    fi
+    if grep -q 'Last list-update failed (rejected-shrink: suspicious drop 1200 < 50% of 3000) at 2026-01-03T04:05:06Z; last success: 2026-01-02T03:04:05Z' "${out}"; then
+        pass "${tag}: blocker-audit warns on rejected list-update with last success"
+    else
+        fail "${tag}: blocker-audit missing rejected list-update warning"
+    fi
+    if grep -q 'List source loss: 1/2 source(s) failed during update (https://down.example/list.txt)' "${out}"; then
+        pass "${tag}: blocker-audit warns on lost list source"
+    else
+        fail "${tag}: blocker-audit missing list source loss warning"
+    fi
+    if [[ "${rc}" -ne 0 || ! -s "${out}" ]]; then
+        cat "${out}" >&2 2>/dev/null || true
+    fi
+    rm -f "${status}"
+    if [[ "${had_status}" -eq 1 ]]; then
+        mv "${backup}" "${status}"
+    fi
+}
+
 check_rollback_injected() {
     local prof="$1"
     local inst="$2"
@@ -443,6 +619,8 @@ EOF
 echo "=== VM test: ${FAMILY} (profiles: ${PROFILES[*]}) ==="
 uname -a
 cat /etc/os-release || true
+GUARD_LOCK_CHECKED=0
+LIST_STATUS_CHECKED=0
 
 for prof in "${PROFILES[@]}"; do
     inst="${INSTALLERS_DIR}/install-${FAMILY}-${prof}.sh"
@@ -521,6 +699,18 @@ for prof in "${PROFILES[@]}"; do
 
     # 4a. Forwarded DNS from container/VM virtual bridge is hijacked in prerouting (4.7)
     check_virtual_dns "${tag}"
+
+    # 4a-bis. Guard must not restart dnsmasq while list-update lock is fresh (section 5)
+    if [[ "${GUARD_LOCK_CHECKED}" -eq 0 ]]; then
+        check_guard_list_lock "${tag}"
+        GUARD_LOCK_CHECKED=1
+    fi
+
+    # 4a-ter. Audit reports last success date, lost source and rejected refresh (section 5)
+    if [[ "${LIST_STATUS_CHECKED}" -eq 0 ]]; then
+        check_list_status_audit "${tag}"
+        LIST_STATUS_CHECKED=1
+    fi
 
     # 4b. Injected failure over the EXISTING install must restore protection
     check_rollback_existing "${prof}" "${inst}"

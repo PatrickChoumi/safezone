@@ -12,9 +12,10 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
-const rootDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
 const exportIdx = args.indexOf('--export-dir');
 const exportDir = exportIdx >= 0 && args[exportIdx + 1] ? path.resolve(args[exportIdx + 1]) : null;
@@ -3740,6 +3741,14 @@ if (exportVmDir) {
       'Phase ${phase} token',
       'check_virtual_dns',
       'forwarded DNS from virtual bridge hijacked in prerouting',
+      'check_guard_list_lock',
+      'list-update-in-progress',
+      'guard did not restart dnsmasq while fresh list-update lock held',
+      'guard repairs unresponsive dnsmasq once list-update lock is stale',
+      'check_list_status_audit',
+      'last success: 2026-01-02T03:04:05Z',
+      'List source loss: 1/2 source(s) failed during update',
+      'Last list-update failed (rejected-shrink',
     ]) {
       assert(guest.includes(marker), `guest-test.sh includes ${marker}`);
     }
@@ -3755,12 +3764,14 @@ if (exportVmDir) {
       for (const marker of ['docker run --rm --dns 8.8.8.8', 'virsh net-start default', 'virbr0', 'dig +short', 'blocker-audit']) {
         assert(containerScript.includes(marker), `container-test.sh includes ${marker}`);
       }
-      for (const marker of ['workflow_dispatch', 'container-test.sh', 'docker.io libvirt-daemon-system', 'run-vm-test.sh debian']) {
+      for (const marker of ['workflow_dispatch', 'container-test.sh', 'docker.io libvirt-daemon-system', 'run-vm-test.sh debian', 'schedule:', 'cron: "43 4 * * 0"']) {
         assert(containerWf.includes(marker), `vm-container-tests workflow includes ${marker}`);
       }
     }
     for (const marker of [
       'workflow_dispatch',
+      'schedule:',
+      'cron: "17 3 * * 0"',
       '--export-vm-dir',
       'qemu-system-x86',
       'cloud-image-utils',
@@ -3773,6 +3784,239 @@ if (exportVmDir) {
       assert(wf.includes(marker), `VM workflow includes ${marker}`);
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// 9. Maintenance: standalone Bash templates, managed registry, CI & docs (section 5)
+// ---------------------------------------------------------------------------
+{
+  section('9. Script templates, managed-file registry, CI & documentation');
+  const scriptsDir = path.join(rootDir, 'src/data/scripts');
+  const expectedScripts = [
+    'blocker-apply-policies.sh',
+    'blocker-audit.sh',
+    'blocker-edit.sh',
+    'blocker-guard.sh',
+    'blocker-list-update.sh',
+    'blocker-lockdown-user.sh',
+    'blocker-os-upgrade.sh',
+    'blocker-safesearch.sh',
+    'blocker-selfheal.sh',
+    'blocker-uninstall.sh',
+    'install-safezone-hardened.sh',
+    'vm-preflight-test.sh',
+  ];
+  assert(fs.existsSync(scriptsDir), 'src/data/scripts directory exists');
+  const actualScripts = fs.existsSync(scriptsDir)
+    ? fs.readdirSync(scriptsDir).filter((f) => f.endsWith('.sh')).sort()
+    : [];
+  assert(
+    actualScripts.length === expectedScripts.length &&
+      expectedScripts.every((name) => actualScripts.includes(name)),
+    'src/data/scripts contains exactly the 12 expected Bash templates'
+  );
+  const templatesTsPath = path.join(rootDir, 'src/data/scriptTemplates.ts');
+  const templatesTs = fs.existsSync(templatesTsPath) ? fs.readFileSync(templatesTsPath, 'utf8') : '';
+  assert(templatesTs.includes('AUTO-GENERATED FILE'), 'scriptTemplates.ts is marked auto-generated');
+  for (const name of expectedScripts) {
+    const p = path.join(scriptsDir, name);
+    assert(fs.existsSync(p), `script template exists: ${name}`);
+    if (!fs.existsSync(p)) continue;
+    const content = fs.readFileSync(p, 'utf8');
+    assert(content.startsWith('#!/usr/bin/env bash'), `${name} starts with bash shebang`);
+    assert(spawnSync('bash', ['-n', p], { encoding: 'utf8' }).status === 0, `${name} passes bash -n directly`);
+    assert(
+      templatesTs.includes(`${JSON.stringify(name)}: ${JSON.stringify(content)}`),
+      `scriptTemplates.ts embeds current ${name}`
+    );
+  }
+  const syncScript = path.join(rootDir, 'scripts/sync-scripts.mjs');
+  assert(fs.existsSync(syncScript), 'scripts/sync-scripts.mjs exists');
+  if (fs.existsSync(syncScript)) {
+    const syncCheck = spawnSync(process.execPath, [syncScript, '--check'], { cwd: rootDir, encoding: 'utf8' });
+    assert(
+      syncCheck.status === 0,
+      `sync-scripts.mjs --check passes (${(syncCheck.stderr || syncCheck.stdout || '').trim()})`
+    );
+  }
+
+  const bundleSrc = fs.readFileSync(path.join(rootDir, 'src/data/bundleGenerator.ts'), 'utf8');
+  const bundleLines = bundleSrc.split('\n').length;
+  assert(bundleLines < 500, `bundleGenerator.ts stays lean (${bundleLines} lines)`);
+  assert(bundleSrc.includes("from './scriptRenderer'"), 'bundleGenerator.ts imports scriptRenderer');
+  assert(
+    (bundleSrc.match(/renderScript\(/g) || []).length === expectedScripts.length,
+    'bundleGenerator.ts renders all 12 scripts through renderScript()'
+  );
+
+  const managedSrc = fs.readFileSync(path.join(rootDir, 'src/data/managedFiles.ts'), 'utf8');
+  for (const symbol of [
+    'MANAGED_POLICY_ENTRIES',
+    'MANAGED_POLICY_FILES',
+    'MANAGED_TOP_LEVEL_PATHS',
+    'MANAGED_UNIT_FILES',
+    'MANAGED_OPENSNITCH_FILES',
+    'MANAGED_IMMUTABLE_FILES',
+    'MANAGED_IMMUTABLE_FILES_WITH_HOSTS',
+    'MANAGED_SNAPSHOT_STATIC_PATHS',
+  ]) {
+    assert(managedSrc.includes(`export const ${symbol}`), `managedFiles.ts exports ${symbol}`);
+  }
+  assert(
+    managedSrc.includes("'/etc/chromium-browser/policies/managed/blocker-adulte.json'"),
+    'managedFiles.ts includes Ubuntu Chromium policy path'
+  );
+
+  const auditTpl = fs.readFileSync(path.join(scriptsDir, 'blocker-audit.sh'), 'utf8');
+  const uninstallTpl = fs.readFileSync(path.join(scriptsDir, 'blocker-uninstall.sh'), 'utf8');
+  const selfhealTpl = fs.readFileSync(path.join(scriptsDir, 'blocker-selfheal.sh'), 'utf8');
+  const installTpl = fs.readFileSync(path.join(scriptsDir, 'install-safezone-hardened.sh'), 'utf8');
+  const upgradeTpl = fs.readFileSync(path.join(scriptsDir, 'blocker-os-upgrade.sh'), 'utf8');
+  assert(
+    auditTpl.includes('@@SZ_MANAGED_POLICY_ENTRIES@@') &&
+      !auditTpl.includes('"chrome|/etc/opt/chrome/policies/managed/blocker-adulte.json"'),
+    'blocker-audit template uses centralized policy entries placeholder'
+  );
+  assert(
+    uninstallTpl.includes('@@SZ_MANAGED_IMMUTABLE_FILES_WITH_HOSTS@@') &&
+      uninstallTpl.includes('@@SZ_MANAGED_POLICY_FILES@@') &&
+      uninstallTpl.includes('@@SZ_MANAGED_TOP_LEVEL_PATHS@@') &&
+      uninstallTpl.includes('@@SZ_MANAGED_OPENSNITCH_FILES@@'),
+    'blocker-uninstall template uses centralized managed-file placeholders'
+  );
+  assert(
+    selfhealTpl.includes('@@SZ_MANAGED_IMMUTABLE_FILES@@'),
+    'blocker-selfheal template uses centralized immutable-files placeholder'
+  );
+  assert(
+    installTpl.includes('@@SZ_MANAGED_SNAPSHOT_STATIC_PATHS@@') &&
+      installTpl.includes('@@SZ_MANAGED_IMMUTABLE_FILES@@'),
+    'installer template uses centralized snapshot/immutable-file placeholders'
+  );
+  assert(
+    upgradeTpl.includes('@@SZ_MANAGED_IMMUTABLE_FILES_WITH_HOSTS@@'),
+    'blocker-os-upgrade template uses centralized immutable-files placeholder'
+  );
+
+  const renderedScripts = {
+    installer: bg.buildSelfContainedInstaller({ ...rp.DEFAULT_CONFIG, osFamily: 'debian' }, PERSONAL),
+    audit: bg.buildAuditScript(false),
+    uninstall: bg.buildHardenedUninstallScript(rp.DEFAULT_CONFIG),
+    selfheal: bg.buildSelfHealScript(false),
+    upgrade: bg.buildAtomicUpgradeWrapper(),
+  };
+  const managedPolicyPaths = [
+    '/etc/firefox/policies/policies.json',
+    '/etc/opt/chrome/policies/managed/blocker-adulte.json',
+    '/etc/chromium/policies/managed/blocker-adulte.json',
+    '/etc/chromium-browser/policies/managed/blocker-adulte.json',
+    '/etc/opt/chromium/policies/managed/blocker-adulte.json',
+    '/etc/brave/policies/managed/blocker-adulte.json',
+    '/etc/opt/edge/policies/managed/blocker-adulte.json',
+  ];
+  for (const [name, script] of Object.entries(renderedScripts)) {
+    assert(!/@@SZ_[A-Z0-9_]+@@/.test(script), `rendered ${name} script has no unresolved placeholder`);
+  }
+  for (const p of managedPolicyPaths) {
+    assert(renderedScripts.installer.includes(p), `rendered installer manages policy ${p}`);
+    assert(renderedScripts.selfheal.includes(p), `rendered self-heal protects policy ${p}`);
+    assert(renderedScripts.uninstall.includes(p), `rendered uninstall handles policy ${p}`);
+  }
+  assert(
+    renderedScripts.audit.includes('"firefox|/etc/firefox/policies/policies.json"') &&
+      renderedScripts.audit.includes('"chromium|/etc/chromium-browser/policies/managed/blocker-adulte.json"'),
+    'rendered audit receives centralized browser policy entries'
+  );
+  assert(
+    renderedScripts.uninstall.includes('/etc/opensnitchd/rules/sz-deny-unmanaged-browsers.json') &&
+      renderedScripts.uninstall.includes('/etc/nftables/blocker-adulte-tunnels.nft'),
+    'rendered uninstall receives centralized OpenSnitch and nftables paths'
+  );
+
+  const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
+  assert(
+    pkg.scripts['sync:scripts'] === 'node scripts/sync-scripts.mjs' &&
+      pkg.scripts['check:scripts'] === 'node scripts/sync-scripts.mjs --check',
+    'package.json exposes sync:scripts and check:scripts'
+  );
+  const lockPath = path.join(rootDir, 'package-lock.json');
+  assert(fs.existsSync(lockPath), 'package-lock.json exists (reproducible npm ci)');
+  if (fs.existsSync(lockPath)) {
+    const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+    assert(lock.lockfileVersion >= 3, 'package-lock.json uses lockfileVersion 3+');
+    const rootPkg = lock.packages && lock.packages[''];
+    assert(
+      rootPkg &&
+        rootPkg.name === pkg.name &&
+        JSON.stringify(Object.keys(rootPkg.dependencies || {}).sort()) ===
+          JSON.stringify(Object.keys(pkg.dependencies).sort()) &&
+        JSON.stringify(Object.keys(rootPkg.devDependencies || {}).sort()) ===
+          JSON.stringify(Object.keys(pkg.devDependencies).sort()),
+      'package-lock.json root dependencies match package.json'
+    );
+  }
+
+  const licensePath = path.join(rootDir, 'LICENSE');
+  assert(fs.existsSync(licensePath), 'LICENSE file exists');
+  if (fs.existsSync(licensePath)) {
+    const license = fs.readFileSync(licensePath, 'utf8');
+    assert(
+      license.includes('CC0 1.0 Universal') && license.includes('Creative Commons Legal Code'),
+      'LICENSE contains the official CC0 1.0 Universal text'
+    );
+  }
+  const readmeFr = fs.readFileSync(path.join(rootDir, 'README.md'), 'utf8');
+  const readmeEn = fs.readFileSync(path.join(rootDir, 'README.en.md'), 'utf8');
+  assert(
+    !readmeFr.includes('Baseline infalsifiable') && readmeFr.includes('tamper-evident'),
+    'README FR uses tamper-evident baseline wording'
+  );
+  for (const token of [
+    'CAP_DAC_OVERRIDE',
+    'CAP_LINUX_IMMUTABLE',
+    'npm ci',
+    'package-lock.json',
+    'npm run check:scripts',
+    'src/data/scripts/*.sh',
+    'list-update-status',
+    'last success',
+    'BLOCKER_LIST_MAX_BYTES',
+    'BLOCKER_LIST_TIMEOUT',
+    'list-update-in-progress',
+    'PBKDF2-SHA256',
+    'blockWebRtc',
+    'blockGreEsp',
+    'schedule',
+    'vm-container-tests.yml',
+  ]) {
+    assert(readmeFr.includes(token), `README FR documents ${token}`);
+  }
+  for (const token of [
+    'Tamper-evident baseline',
+    'CAP_DAC_OVERRIDE',
+    'CAP_LINUX_IMMUTABLE',
+    'npm ci',
+    'package-lock.json',
+    'npm run check:scripts',
+    'src/data/scripts/*.sh',
+    'list-update-status',
+    'last success',
+    'BLOCKER_LIST_MAX_BYTES',
+    'BLOCKER_LIST_TIMEOUT',
+    'list-update-in-progress',
+    'PBKDF2-SHA256',
+    'blockWebRtc',
+    'blockGreEsp',
+    'schedule',
+    'vm-container-tests.yml',
+  ]) {
+    assert(readmeEn.includes(token), `README EN documents ${token}`);
+  }
+
+  const ciWf = fs.readFileSync(path.join(rootDir, '.github/workflows/ci.yml'), 'utf8');
+  assert(ciWf.includes('npm run check:scripts'), 'CI runs npm run check:scripts');
+  assert(ciWf.includes('shellcheck -S warning src/data/scripts/*.sh'), 'CI shellchecks Bash templates directly');
+  assert(ciWf.includes('npm ci'), 'CI uses npm ci');
 }
 
 cleanupAndExit();

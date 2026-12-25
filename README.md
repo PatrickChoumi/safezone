@@ -44,13 +44,16 @@ Silverblue/Atomic (`rpm-ostree`), Arch/Manjaro, openSUSE/SLES et Alpine.
 ```bash
 git clone https://github.com/PatrickChoumi/safezone.git
 cd safezone
-npm install
+npm ci
 npm run dev        # console sur http://localhost:3000
 ```
 
 Autres scripts npm : `npm run build` (bundle de production dans `dist/`),
 `npm run preview`, `npm run lint` (`tsc --noEmit`), `npm test`
-(`node tests/verify_all.mjs`) et `npm run check` (lint + tests + build).
+(`node tests/verify_all.mjs`), `npm run check` (lint + tests + build),
+`npm run sync:scripts` (régénère `src/data/scriptTemplates.ts` depuis
+`src/data/scripts/*.sh`) et `npm run check:scripts` (vérifie que les deux sont
+synchronisés).
 
 1. Ouvrez l’onglet **Bundle Linux & Audit**, choisissez la distribution cible,
    le profil (`standard`, `strict`, `maximum`), les navigateurs et les listes.
@@ -143,7 +146,7 @@ Spécificités :
 
 Points importants :
 
-- **Baseline altérable mais vérifiée (pas infalsifiable).** `blocker.conf` et
+- **Baseline vérifiable (tamper-evident), pas infalsifiable.** `blocker.conf` et
   `50-perso.conf` sont copiés dans `/var/lib/blocker-adulte/baseline/` avec leur
   empreinte SHA-256. `blocker-audit` et `blocker-selfheal` vérifient l’intégrité
   avant de charger la configuration (fallback `cmp` si l’empreinte manque) et
@@ -185,6 +188,29 @@ d’échec du redémarrage, l’ancienne liste et l’ancien fichier SafeSearch 
 restaurés. Le timer `blocker-list-update.timer` s’exécute toutes les 12 h et
 2 min après le démarrage.
 
+Chaque téléchargement est borné par `BLOCKER_LIST_MAX_BYTES` (50 Mio par
+défaut, minimum 1024 octets) et `BLOCKER_LIST_TIMEOUT` (60 s par défaut,
+minimum 5 s), avec `curl --proto '=https' --max-filesize ... --retry 2`. Une
+source en échec ou un fichier trop grand est signalé (`source lost`) sans
+interrompre les autres sources ; si au moins une source manque, la mise à jour
+est appliquée en mode dégradé (`ok-degraded`) et la perte est journalisée. Si
+la liste obtenue contient moins de 500 règles, rétrécit de plus de 50 % ou
+échoue à `dnsmasq --test`, l’ancienne liste est conservée (`rejected-*`).
+
+L’état de la dernière tentative est écrit dans
+`/var/lib/blocker-adulte/list-update-status` (`LAST_ATTEMPT`, `LAST_SUCCESS`,
+`LAST_RESULT`, `LAST_DETAIL`, `LAST_SOURCES_TOTAL`, `LAST_SOURCES_FAILED`,
+`LAST_FAILED_URLS`, `LAST_RULES`). `blocker-audit` affiche la date de dernière
+réussite (`last success: ...`) et avertit en cas de perte de source ou d’échec
+de mise à jour, sans faire échouer l’audit pour un simple avertissement.
+
+Pendant l’installation et le redémarrage de la liste, `blocker-list-update`
+crée le verrou `/var/lib/blocker-adulte/list-update-in-progress` (supprimé par
+un trap à la sortie). `blocker-guard` ne redémarre pas `dnsmasq` tant que ce
+verrou est frais, même si le résolveur ne répond pas encore pendant le
+chargement de centaines de milliers de règles ; un verrou de plus de 15 min
+(cas d’un updater planté) est ignoré afin que le guard puisse réparer.
+
 **SafeSearch.** `blocker-safesearch` résout les hôtes stricts officiels
 (Google, YouTube, Bing dont `www2`/`www3`, DuckDuckGo) et écrit
 `05-safesearch.conf` avec les adresses IPv4/IPv6 obtenues. Yandex et Brave
@@ -197,6 +223,38 @@ l’ancien fichier est conservé (ou échec s’il n’existe pas). Désactiver
 La liste personnelle vit dans
 `/var/lib/blocker-adulte/blocklists/50-perso.conf` et n’est jamais écrasée par
 les mises à jour ni par le self-heal.
+
+### Options réseau, navigateurs et verrous
+
+L’onglet de configuration rend explicites les choix qui ont des effets de bord,
+avec leur conséquence affichée :
+
+- **WebRTC** (`blockWebRtc`, bloqué par défaut) : désactive
+  `media.peerconnection.enabled` dans Firefox ; décocher autorise les appels
+  vidéo dans le navigateur, au prix d’une possible fuite d’IP hors DNS.
+- **Ports proxy publics 3128/8080** (`blockPublicProxyPorts`, bloqués par
+  défaut) : décocher ouvre ces deux ports pour le développement local ou un
+  proxy d’entreprise ; les ports 1080/8118/9040 restent fermés.
+- **GRE/ESP et IKE UDP 500/4500** (`blockGreEsp`, bloqués par défaut) :
+  décocher autorise les VPN IPsec et tunnels GRE professionnels ; WireGuard,
+  OpenVPN, L2TP et PPTP restent bloqués.
+- La liste personnelle est **vide par défaut** ; `reddit.com`, `x.com`, etc.
+  ne sont plus ajoutés implicitement.
+
+**Verrous anti-impulsion.** La phrase tierce est dérivée localement en
+PBKDF2-SHA256 (600 000 itérations, sel aléatoire de 16 octets, 12 caractères
+minimum) et stockée sous la forme
+`pbkdf2-sha256:<itérations>:<sel>:<empreinte>` ; la phrase en clair n’est jamais
+conservée. `blocker.conf` et sa baseline sont écrits en `0600` root. Les
+scripts `blocker-uninstall` et `blocker-edit` ignorent toute variable
+d’environnement `BLOCKER_COOLING_OFF_HOURS`, `BLOCKER_PARTNER_HASH` ou
+`BLOCKER_PARTNER_SHA256` et ne lisent ces valeurs que dans la configuration
+protégée. `blocker-lockdown-user <admin> <daily>` vérifie qu’un administrateur
+actif existe, retire le compte quotidien de `sudo`, `wheel`, `docker` et `lxd`,
+refuse les règles sudoers explicites qui lui donnent des droits, verrouille le
+mot de passe root, ajoute un drop-in sudoers `zz-blocker-deny-<daily>` validé
+par `visudo` et une règle polkit de refus ; l’installateur propose cette
+séparation des comptes en mode interactif et `blocker-audit` la contrôle.
 
 ---
 
@@ -336,8 +394,10 @@ sudo /usr/sbin/blocker-uninstall <1|2|3|4> [TOKEN]
   les réponses DNS (blocages, SafeSearch, RR 64/65, stub `systemd-resolved`,
   DNAT `@8.8.8.8`), les tables nftables, les ports DoT/DoH/Tor, les policies et
   overrides Flatpak, les navigateurs non gérés, le dispatcher NetworkManager,
-  la séparation des privilèges, auditd et la fraîcheur de `20-combined.conf`.
-  Code de sortie `0` seulement si aucun échec (`FAIL`) n’est relevé.
+  la séparation des privilèges, auditd, la fraîcheur de `20-combined.conf`, la
+  date de dernière réussite des listes (`last success`) et les pertes de
+  source ou échecs de mise à jour. Code de sortie `0` seulement si aucun échec
+  (`FAIL`) n’est relevé.
 - **`blocker-edit`** : l’ajout d’un domaine est instantané et met à jour la
   baseline de `50-perso.conf` de façon atomique. Le retrait et
   `commit-config` exigent la phrase tierce (si configurée) et le délai de
@@ -363,8 +423,8 @@ Les phases sont strictement ordonnées (`1 → 2 → 3 → 4`) et le jeton est t
 au hasard à chaque demande puis invalidé après usage. Si un délai de réflexion
 est configuré, la première commande écrit
 `/var/lib/blocker-adulte/unlock-request` et bloque toute phase jusqu’à
-l’expiration. Si une phrase tierce SHA-256 est configurée, elle est demandée
-avant chaque phase.
+l’expiration. Si un verrou de phrase tierce PBKDF2-SHA256 est configuré, la
+phrase est demandée avant chaque phase.
 
 | Phase | Effet |
 |---|---|
@@ -384,6 +444,8 @@ d’option `--manual`.
 ## Tests et CI
 
 ```bash
+npm ci
+npm run check:scripts    # vérifie src/data/scripts/*.sh <-> scriptTemplates.ts
 npm test                 # node tests/verify_all.mjs
 npm run lint             # tsc --noEmit
 npm run build            # vite build
@@ -402,30 +464,40 @@ et exécute :
 - tests fonctionnels Bash sandboxés avec mocks : installeur et rollback
   (échec nft, dnsmasq, apply-policies, mkinitcpio, snapshot, restauration),
   premier passage Atomic `rpm-ostree` (`atomic-layering`), parseurs de listes,
-  SafeSearch, guard, self-heal, `blocker-edit`, `blocker-apply-policies`,
+  SafeSearch, guard (y compris le verrou `list-update-in-progress`),
+  self-heal, `blocker-list-update` (perte de source, taille maximale, statut et
+  dernière réussite), `blocker-edit`, `blocker-apply-policies`,
   `blocker-audit`, `blocker-uninstall`, `blocker-lockdown-user`,
   `blocker-os-upgrade`, dispatcher NetworkManager, `vm-preflight-test.sh` ;
 - tests unitaires des évaluateurs et validateurs (domaines, IP, URL, probes,
   composants, procédure manuelle) ;
-- contrôles structurels du harnais VM et du workflow (`tests/vm/`,
-  `.github/workflows/vm-tests.yml`).
+- contrôles structurels des scripts (`src/data/scripts/*.sh` analysables
+  directement, `scriptTemplates.ts` synchronisé, `managedFiles.ts` comme
+  registre unique des fichiers gérés), de `LICENSE`, du lockfile npm, du
+  harnais VM et des workflows (`tests/vm/`, `.github/workflows/vm-tests.yml`,
+  `.github/workflows/vm-container-tests.yml`).
 
 `--export-vm-dir` exporte les 18 installateurs
 `install-<famille>-<profil>.sh` (6 familles × 3 profils) utilisés par le
 harnais VM.
 
 La CI GitHub Actions (`.github/workflows/ci.yml`) exécute sous Node 22 :
-`npm run lint`, `node tests/verify_all.mjs --export-dir /tmp/safezone-ci`,
-`npm run build`, puis sur runner Ubuntu avec de vrais outils : `shellcheck -S
-warning` sur les scripts générés, `nft -c -f` sur les trois règles nftables,
+`npm ci` (dépendances épinglées par `package-lock.json`), `npm run
+check:scripts`, `npm run lint`, `node tests/verify_all.mjs --export-dir
+/tmp/safezone-ci`, `npm run build`, puis sur runner Ubuntu avec de vrais
+outils : `shellcheck -S warning` sur les gabarits `src/data/scripts/*.sh` et
+sur les scripts générés, `nft -c -f` sur les trois règles nftables,
 `dnsmasq --test` sur la configuration générée et validation JSON + regex des
 règles OpenSnitch.
 
 ### Tests réels en VM (QEMU/KVM)
 
-Le workflow `.github/workflows/vm-tests.yml` (déclenchement manuel
-`workflow_dispatch`, filtres `family` et `profile`) exporte les 18 installateurs
-puis lance un job par famille. Chaque VM démarre une image cloud officielle
+Le workflow `.github/workflows/vm-tests.yml` s’exécute chaque dimanche à
+03:17 UTC (`schedule`) et reste déclenchable manuellement
+(`workflow_dispatch`, filtres `family` et `profile`). Il exporte les 18
+installateurs puis lance un job par famille. Le workflow
+`.github/workflows/vm-container-tests.yml` (Docker/libvirt) est planifié chaque
+dimanche à 04:43 UTC. Chaque VM démarre une image cloud officielle
 (QEMU/KVM si `/dev/kvm` est disponible, sinon repli TCG documenté) :
 
 | Famille | Image | Provisionnement |
@@ -449,9 +521,13 @@ redirection de port et collecte les journaux série/QEMU/invité en artefacts.
 - familles systemd : rollback injecté (wrapper `nft` qui échoue une fois sur
   `nft -f`), vérification de la restauration octet par octet du fichier de
   persistance et de l’absence de résidus, installation réelle,
-  `vm-preflight-test.sh --post`, `blocker-audit`, réinstallation idempotente,
-  second audit, puis désinstallation en 4 phases avec jetons et
-  `BLOCKER_COOLING_OFF_HOURS=0`, enfin contrôle de l’absence de résidus.
+  `vm-preflight-test.sh --post`, `blocker-audit`, test comportemental du guard
+  avec `kill -STOP` sur `dnsmasq` (verrou `list-update-in-progress` frais
+  ignoré, verrou de plus de 15 min réparé), contrôle du statut de liste injecté
+  via `blocker-audit` (date `last success`, perte de source et échec signalés
+  sans faire échouer l’audit), réinstallation idempotente, second audit, puis
+  désinstallation en 4 phases avec jetons et `BLOCKER_COOLING_OFF_HOURS=0`,
+  enfin contrôle de l’absence de résidus.
 
 Ces tests VM sont marqués expérimentaux pour `atomic` (`continue-on-error`).
 Ils nécessitent un runner avec QEMU/KVM et un accès réseau ; en cas d’absence de
