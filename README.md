@@ -478,9 +478,9 @@ et exécute :
   harnais VM et des workflows (`tests/vm/`, `.github/workflows/vm-tests.yml`,
   `.github/workflows/vm-container-tests.yml`).
 
-`--export-vm-dir` exporte les 18 installateurs
-`install-<famille>-<profil>.sh` (6 familles × 3 profils) utilisés par le
-harnais VM.
+`--export-vm-dir` exporte les 21 installateurs
+`install-<famille>-<profil>.sh` (7 familles VM × 3 profils ; la famille VM
+`ubuntu` réutilise le profil installateur `debian`) utilisés par le harnais VM.
 
 La CI GitHub Actions (`.github/workflows/ci.yml`) exécute sous Node 22 :
 `npm ci` (dépendances épinglées par `package-lock.json`), `npm run
@@ -495,7 +495,7 @@ règles OpenSnitch.
 
 Le workflow `.github/workflows/vm-tests.yml` s’exécute chaque dimanche à
 03:17 UTC (`schedule`) et reste déclenchable manuellement
-(`workflow_dispatch`, filtres `family` et `profile`). Il exporte les 18
+(`workflow_dispatch`, filtres `family` et `profile`). Il exporte les 21
 installateurs puis lance un job par famille. Le workflow
 `.github/workflows/vm-container-tests.yml` (Docker/libvirt) est planifié chaque
 dimanche à 04:43 UTC. Chaque VM démarre une image cloud officielle
@@ -503,6 +503,7 @@ dimanche à 04:43 UTC. Chaque VM démarre une image cloud officielle
 
 | Famille | Image | Provisionnement |
 |---|---|---|
+| `ubuntu` | Ubuntu 26.04 LTS cloudimg amd64 | cloud-init NoCloud |
 | `debian` | Debian 13 genericcloud amd64 | cloud-init NoCloud |
 | `rhel` | Fedora Cloud Base 43 | cloud-init NoCloud |
 | `arch` | Arch Linux cloudimg | cloud-init NoCloud |
@@ -530,9 +531,11 @@ redirection de port et collecte les journaux série/QEMU/invité en artefacts.
   désinstallation en 4 phases avec jetons et `BLOCKER_COOLING_OFF_HOURS=0`,
   enfin contrôle de l’absence de résidus.
 
-Ces tests VM sont marqués expérimentaux pour `atomic` (`continue-on-error`).
-Ils nécessitent un runner avec QEMU/KVM et un accès réseau ; en cas d’absence de
-`/dev/kvm`, le repli TCG est beaucoup plus lent.
+Ces tests VM sont marqués expérimentaux pour `alpine` et `atomic`
+(`continue-on-error`) ; les familles essentielles (`ubuntu`, `debian`, `rhel`,
+`arch`, `suse`) sont bloquantes. Ils nécessitent un runner avec QEMU/KVM et un
+accès réseau ; en cas d’absence de `/dev/kvm`, le repli TCG est beaucoup plus
+lent.
 
 ---
 
@@ -568,8 +571,9 @@ Limites techniques :
 - auditd peut nécessiter `audit=1` sur la ligne de commande du noyau pour
   collecter réellement les événements.
 - les tests VM s’appuient sur des images cloud officielles ; ils ne couvrent
-  pas toutes les variantes matérielles ni les pare-feu d’entreprise, et la
-  famille `atomic` est marquée expérimentale (repli TCG possible si KVM manque).
+  pas toutes les variantes matérielles ni les pare-feu d’entreprise, et les
+  familles `alpine` et `atomic` sont marquées expérimentales (repli TCG possible
+  si KVM manque).
 
 ---
 

@@ -24,7 +24,7 @@ LOGS_DIR="${3:-}"
 ONLY_PROFILE="${4:-}"
 
 if [[ -z "${FAMILY}" || -z "${INSTALLERS_DIR}" || -z "${LOGS_DIR}" ]]; then
-    echo "Usage: run-vm-test.sh <debian|rhel|atomic|arch|suse|alpine> <installers_dir> <logs_dir> [profile]" >&2
+    echo "Usage: run-vm-test.sh <debian|ubuntu|rhel|atomic|arch|suse|alpine> <installers_dir> <logs_dir> [profile]" >&2
     exit 1
 fi
 
@@ -57,6 +57,12 @@ case "${FAMILY}" in
         CHECKSUM_URL="https://cloud.debian.org/images/cloud/trixie/latest/SHA512SUMS"
         CHECKSUM_ALGO="sha512"
         SSH_USER="debian"
+        ;;
+    ubuntu)
+        IMAGE_URL="https://cloud-images.ubuntu.com/releases/26.04/release/ubuntu-26.04-server-cloudimg-amd64.img"
+        CHECKSUM_URL="https://cloud-images.ubuntu.com/releases/26.04/release/SHA256SUMS"
+        CHECKSUM_ALGO="sha256"
+        SSH_USER="ubuntu"
         ;;
     rhel)
         IMAGE_URL="https://download.fedoraproject.org/pub/fedora/linux/releases/43/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-43-1.6.x86_64.qcow2"
@@ -205,7 +211,7 @@ if [[ "${PROVISION}" == "cloud-init" ]]; then
     EXTRA_CLOUD_CFG=""
     EXTRA_RUNCMD=""
     USER_SHELL="/bin/bash"
-    if [[ "${FAMILY}" == "debian" ]]; then
+    if [[ "${FAMILY}" == "debian" || "${FAMILY}" == "ubuntu" ]]; then
         ADMIN_GROUP="sudo"
     elif [[ "${FAMILY}" == "alpine" ]]; then
         USER_SHELL="/bin/sh"

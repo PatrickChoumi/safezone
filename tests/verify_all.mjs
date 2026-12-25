@@ -104,6 +104,18 @@ const ev = compileTs('src/lib/evaluator.ts', 'evaluator.cjs');
 
 const FAMILIES = ['debian', 'rhel', 'atomic', 'arch', 'suse', 'alpine'];
 const PROFILES = ['standard', 'strict', 'maximum'];
+// VM matrix families: Ubuntu shares the Debian installer logic (apt,
+// initramfs-tools, /etc/nftables.conf) but is booted from an official Ubuntu
+// cloud image so the primary target distribution is tested end-to-end.
+const VM_FAMILIES = [
+  { family: 'ubuntu', osFamily: 'debian', experimental: false },
+  { family: 'debian', osFamily: 'debian', experimental: false },
+  { family: 'rhel', osFamily: 'rhel', experimental: false },
+  { family: 'arch', osFamily: 'arch', experimental: false },
+  { family: 'suse', osFamily: 'suse', experimental: false },
+  { family: 'alpine', osFamily: 'alpine', experimental: true },
+  { family: 'atomic', osFamily: 'atomic', experimental: true },
+];
 const PERSONAL = ['reddit.com', 'x.com', 'tumblr.com'];
 
 function writeExec(filePath, content) {
@@ -3663,18 +3675,18 @@ if (exportDir) {
 }
 
 // ---------------------------------------------------------------------------
-// 7. Optional export of all 6 OS x 3 profile installers for VM CI
+// 7. Optional export of all 7 VM families x 3 profile installers for VM CI
 // ---------------------------------------------------------------------------
 if (exportVmDir) {
   section(`7. Exporting VM installers to ${exportVmDir}`);
   fs.mkdirSync(exportVmDir, { recursive: true });
   let vmCount = 0;
-  for (const fam of FAMILIES) {
+  for (const { family: fam, osFamily } of VM_FAMILIES) {
     for (const prof of PROFILES) {
       const cfg = {
         ...rp.applyStrictnessProfile(rp.DEFAULT_CONFIG, prof),
-        osFamily: fam,
-        mkinitcpioHook: fam === 'arch' && prof === 'maximum',
+        osFamily,
+        mkinitcpioHook: osFamily === 'arch' && prof === 'maximum',
         // VM harness needs to exercise uninstall end-to-end without waiting 72h.
         // Lock enforcement (delay + partner hash) is tested separately in sandbox tests
         // where env overrides are proven to be ignored.
@@ -3723,9 +3735,13 @@ if (exportVmDir) {
     ]) {
       assert(runner.includes(marker), `VM harness includes ${marker}`);
     }
-    for (const fam of ['debian', 'rhel', 'atomic', 'arch', 'suse', 'alpine']) {
+    for (const { family: fam, experimental } of VM_FAMILIES) {
       assert(runner.includes(`    ${fam})`), `VM harness configures image for ${fam}`);
       assert(wf.includes(`{"family": "${fam}"`), `VM workflow matrix includes ${fam}`);
+      assert(
+        wf.includes(`{"family": "${fam}", "experimental": ${experimental ? 'True' : 'False'}}`),
+        `VM workflow experimental flag for ${fam} is ${experimental ? 'True' : 'False'}`
+      );
     }
     for (const marker of [
       'uninstall_all_phases',

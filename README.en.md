@@ -468,8 +468,9 @@ and runs:
   workflows (`tests/vm/`, `.github/workflows/vm-tests.yml`,
   `.github/workflows/vm-container-tests.yml`).
 
-`--export-vm-dir` exports the 18 `install-<family>-<profile>.sh` installers
-(6 families × 3 profiles) used by the VM harness.
+`--export-vm-dir` exports the 21 `install-<family>-<profile>.sh` installers
+(7 VM families × 3 profiles; the `ubuntu` VM family reuses the `debian`
+installer profile) used by the VM harness.
 
 GitHub Actions CI (`.github/workflows/ci.yml`) runs on Node 22: `npm ci`
 (dependencies pinned by `package-lock.json`), `npm run check:scripts`,
@@ -483,7 +484,7 @@ configuration, and JSON + regex validation of the OpenSnitch rules.
 
 The `.github/workflows/vm-tests.yml` workflow runs every Sunday at 03:17 UTC
 (`schedule`) and remains manually dispatchable (`workflow_dispatch` with
-`family` and `profile` filters). It exports the 18 installers and then runs one
+`family` and `profile` filters). It exports the 21 installers and then runs one
 job per family. The `.github/workflows/vm-container-tests.yml` workflow
 (Docker/libvirt) is scheduled every Sunday at 04:43 UTC. Each VM boots an
 official cloud image (QEMU/KVM when `/dev/kvm` is available, otherwise the
@@ -491,6 +492,7 @@ documented TCG fallback):
 
 | Family | Image | Provisioning |
 |---|---|---|
+| `ubuntu` | Ubuntu 26.04 LTS cloudimg amd64 | cloud-init NoCloud |
 | `debian` | Debian 13 genericcloud amd64 | cloud-init NoCloud |
 | `rhel` | Fedora Cloud Base 43 | cloud-init NoCloud |
 | `arch` | Arch Linux cloudimg | cloud-init NoCloud |
@@ -517,9 +519,10 @@ local port, and collects serial/QEMU/guest logs as artifacts.
   re-install, second audit, then 4-phase uninstall with tokens and
   `BLOCKER_COOLING_OFF_HOURS=0`, and finally a zero-residue check.
 
-The `atomic` family is marked experimental (`continue-on-error`). These VM tests
-require a runner with QEMU/KVM and network access; without `/dev/kvm`, the TCG
-fallback is much slower.
+The `alpine` and `atomic` families are marked experimental
+(`continue-on-error`); the essential families (`ubuntu`, `debian`, `rhel`,
+`arch`, `suse`) are blocking. These VM tests require a runner with QEMU/KVM and
+network access; without `/dev/kvm`, the TCG fallback is much slower.
 
 ---
 
@@ -553,8 +556,8 @@ Technical limits:
 - auditd may require `audit=1` on the kernel command line to actually collect
   events.
 - VM tests rely on official cloud images; they do not cover every hardware
-  variant or corporate firewall, and the `atomic` family is marked experimental
-  (TCG fallback may be used when KVM is unavailable).
+  variant or corporate firewall, and the `alpine` and `atomic` families are
+  marked experimental (TCG fallback may be used when KVM is unavailable).
 
 ---
 

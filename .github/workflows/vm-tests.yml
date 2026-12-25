@@ -14,6 +14,7 @@ on:
         type: choice
         options:
           - all
+          - ubuntu
           - debian
           - rhel
           - arch
@@ -36,7 +37,7 @@ permissions:
 
 jobs:
   export:
-    name: Export 18 VM installers
+    name: Export 21 VM installers
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -78,11 +79,12 @@ jobs:
           import json, os
           fam = (os.environ.get('INPUT_FAMILY') or 'all').strip().lower()
           families = [
+              {"family": "ubuntu", "experimental": False},
               {"family": "debian", "experimental": False},
               {"family": "rhel", "experimental": False},
               {"family": "arch", "experimental": False},
               {"family": "suse", "experimental": False},
-              {"family": "alpine", "experimental": False},
+              {"family": "alpine", "experimental": True},
               {"family": "atomic", "experimental": True},
           ]
           if fam not in ("", "all"):

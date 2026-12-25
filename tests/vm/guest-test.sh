@@ -22,7 +22,7 @@ if [[ "$(id -u)" -ne 0 ]]; then
 fi
 
 if [[ -z "${FAMILY}" ]]; then
-    echo "Usage: guest-test.sh <debian|rhel|atomic|arch|suse|alpine> <installers_dir> [profile]" >&2
+    echo "Usage: guest-test.sh <debian|ubuntu|rhel|atomic|arch|suse|alpine> <installers_dir> [profile]" >&2
     exit 1
 fi
 
