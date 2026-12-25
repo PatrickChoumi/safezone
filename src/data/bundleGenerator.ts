@@ -303,12 +303,12 @@ export function buildSelfContainedInstaller(
 
   const installPkgCmd =
     config.osFamily === 'debian'
-      ? 'env DEBIAN_FRONTEND=noninteractive apt-get update && env DEBIAN_FRONTEND=noninteractive apt-get install -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" dnsmasq-base nftables auditd bind9-dnsutils e2fsprogs curl openssl </dev/null'
+      ? 'env DEBIAN_FRONTEND=noninteractive apt-get update && env DEBIAN_FRONTEND=noninteractive apt-get install -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" dnsmasq-base nftables auditd bind9-dnsutils e2fsprogs diffutils curl openssl </dev/null'
       : config.osFamily === 'rhel'
-      ? 'dnf install -y dnsmasq nftables audit bind-utils e2fsprogs curl openssl'
+      ? 'dnf install -y dnsmasq nftables audit bind-utils e2fsprogs diffutils curl openssl'
       : config.osFamily === 'atomic'
       ? `MISSING_PKGS=""
-for pair in "dnsmasq:dnsmasq" "nft:nftables" "dig:bind-utils" "curl:curl" "chattr:e2fsprogs" "auditctl:audit" "openssl:openssl"; do
+for pair in "dnsmasq:dnsmasq" "nft:nftables" "dig:bind-utils" "cmp:diffutils" "curl:curl" "chattr:e2fsprogs" "auditctl:audit" "openssl:openssl"; do
     cmd="\${pair%%:*}"; pkg="\${pair#*:}"
     command -v "\${cmd}" >/dev/null 2>&1 || MISSING_PKGS="\${MISSING_PKGS} \${pkg}"
 done
@@ -322,10 +322,10 @@ if [[ -n "\${MISSING_PKGS// /}" ]]; then
     exit 0
 fi`
       : config.osFamily === 'arch'
-      ? 'pacman -Sy --noconfirm && pacman -S --needed --noconfirm dnsmasq nftables audit bind e2fsprogs curl openssl'
+      ? 'pacman -Sy --noconfirm && pacman -S --needed --noconfirm dnsmasq nftables audit bind e2fsprogs diffutils curl openssl'
       : config.osFamily === 'suse'
-      ? 'zypper --non-interactive install dnsmasq nftables audit bind-utils e2fsprogs curl openssl'
-      : 'apk add dnsmasq nftables audit bind-tools e2fsprogs curl openssl';
+      ? 'zypper --non-interactive install dnsmasq nftables audit bind-utils e2fsprogs diffutils curl openssl'
+      : 'apk add dnsmasq nftables audit bind-tools e2fsprogs diffutils curl openssl';
 
   return renderScript("install-safezone-hardened.sh", [
     profile.name,

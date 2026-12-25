@@ -412,6 +412,10 @@ for (const fam of FAMILIES) {
         installer.includes('/run/dnsmasq-blocker-adulte.pid rw,'),
       `${fam}/${prof}: grants AppArmor dnsmasq profile access to blocklists and pidfile`
     );
+    assert(
+      fam === 'atomic' ? installer.includes('"cmp:diffutils"') : /\bdiffutils\b/.test(installer),
+      `${fam}/${prof}: installs diffutils (cmp is required by apply-policies/selfheal/audit)`
+    );
 
     // Balanced heredocs
     const opens = (installer.match(/<<'?__SZ_EOF__'?/g) || []).length;
@@ -2415,7 +2419,7 @@ echo '0.0.0.0'
     assert(r.stdout.includes('Reboot your Fedora Silverblue system, then re-run'), 'atomic-layering: instructs reboot + second pass');
     assert(!r.stderr.includes('[ROLLBACK]'), 'atomic-layering: no false rollback on clean layering exit');
     assert(log.includes('rpm-ostree: install --idempotent --allow-inactive'), 'atomic-layering: invokes rpm-ostree install');
-    for (const pkg of ['dnsmasq', 'nftables', 'bind-utils', 'curl', 'e2fsprogs', 'audit']) {
+    for (const pkg of ['dnsmasq', 'nftables', 'bind-utils', 'curl', 'e2fsprogs', 'diffutils', 'audit']) {
       assert(log.includes(pkg), `atomic-layering: layers missing package ${pkg}`);
     }
     assert(!fs.existsSync(path.join(root, 'etc/blocker-adulte')), 'atomic-layering: no blocker.conf written on first pass');

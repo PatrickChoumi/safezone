@@ -170,12 +170,39 @@ check_virtual_dns() {
     local vh="veth47h"
     local vn="veth47n"
     local ok_virt=0
-    local attempt ans
+    local ans
 
     cleanup_virtual_dns() {
         ip netns del "${ns}" >/dev/null 2>&1 || true
         ip link del "${vh}" >/dev/null 2>&1 || true
         ip link del "${br}" >/dev/null 2>&1 || true
+    }
+
+    dump_virtual_diag() {
+        {
+            echo "--- virtual DNS diagnostics (${tag}) ---"
+            ip -d link show "${br}" 2>&1 || true
+            ss -lntup 2>&1 | grep -E ':53 |dnsmasq' || true
+            nft list chain ip blocker_adulte_nat prerouting 2>&1 || true
+            journalctl -u blocker-resolver.service -n 20 --no-pager 2>&1 || true
+        } >&2
+    }
+
+    # dnsmasq uses bind-dynamic and picks up the new bridge via netlink. On a
+    # loaded runner the listener may take several seconds to appear; without a
+    # listener the prerouting redirect yields ICMP port-unreachable ("connection
+    # refused") rather than a leaked answer.
+    wait_virtual_answer() {
+        local port="$1" out="" attempt
+        for attempt in {1..30}; do
+            out="$(ip netns exec "${ns}" dig +short +time=1 +tries=1 -p "${port}" @8.8.8.8 dns.google 2>/dev/null | head -n 1 || true)"
+            case "${out}" in
+                0.0.0.0|::) printf '%s' "${out}"; return 0 ;;
+            esac
+            sleep 0.5
+        done
+        printf '%s' "${out}"
+        return 1
     }
     cleanup_virtual_dns
     if ! ip link add "${br}" type bridge >/dev/null 2>&1; then
@@ -200,24 +227,18 @@ check_virtual_dns() {
 
     # dnsmasq uses bind-dynamic + interface=br-*, so it must pick up the new
     # bridge shortly after creation.
-    for attempt in 1 2 3 4 5 6 7 8 9 10; do
-        ans="$(ip netns exec "${ns}" dig +short +time=2 +tries=1 @8.8.8.8 dns.google 2>/dev/null | head -n 1 || true)"
-        if [[ "${ans}" == "0.0.0.0" || "${ans}" == "::" ]]; then
-            ok_virt=1
-            break
-        fi
-        sleep 0.5
-    done
-    if [[ "${ok_virt}" -eq 1 ]]; then
+    if ans="$(wait_virtual_answer 53)"; then
+        ok_virt=1
         pass "${tag}: forwarded DNS from virtual bridge hijacked in prerouting (@8.8.8.8 -> ${ans})"
     else
+        dump_virtual_diag
         fail "${tag}: forwarded virtual-bridge DNS was NOT hijacked (dig @8.8.8.8 dns.google -> ${ans:-empty})"
     fi
 
-    ans="$(ip netns exec "${ns}" dig +short +time=2 +tries=1 -p 1053 @8.8.8.8 dns.google 2>/dev/null | head -n 1 || true)"
-    if [[ "${ans}" == "0.0.0.0" || "${ans}" == "::" ]]; then
+    if ans="$(wait_virtual_answer 1053)"; then
         pass "${tag}: forwarded alternate DNS port (1053) hijacked in prerouting"
     else
+        [[ "${ok_virt}" -eq 1 ]] || dump_virtual_diag
         fail "${tag}: forwarded alternate DNS port (1053) NOT hijacked (ans=${ans:-empty})"
     fi
 
