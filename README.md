@@ -114,10 +114,9 @@ Deux prérequis sont obligatoires :
 Spécificités :
 
 - **Arch** : le hook mkinitcpio n’est ajouté à `HOOKS` que si
-  `BLOCKER_MKINITCPIO_HOOK="oui"` est activé dans la console. Le fichier est
-  sauvegardé dans `/etc/mkinitcpio.conf.avant-blocker-adulte` ; si
-  `mkinitcpio -P` échoue, la sauvegarde est restaurée et l’installateur déclenche
-  le rollback.
+  `BLOCKER_MKINITCPIO_HOOK="oui"` est activé dans la console. La version
+  originale est conservée dans le dossier de transaction ; si `mkinitcpio -P`
+  échoue, elle est restaurée et l’installateur déclenche le rollback.
 - **Silverblue / Atomic** : les binaires et ressources partagées vont sous
   `/usr/local/{lib,share,sbin}` (persistants via `/var/usrlocal`), les paquets
   manquants sont superposés avec `rpm-ostree install`, les overrides Flatpak sont
@@ -356,7 +355,7 @@ Debian/Ubuntu   /etc/initramfs-tools/hooks/blocker-adulte
 Fedora/openSUSE /usr/lib/dracut/modules.d/99blocker-adulte/{module-setup.sh,blocker-adulte-prepivot.sh}
 Arch            /etc/initcpio/install/blocker-adulte
                 /etc/initcpio/hooks/blocker-adulte
-                /etc/mkinitcpio.conf.avant-blocker-adulte (si hook activé)
+                /etc/mkinitcpio.conf (hook ajouté à HOOKS si activé)
 Atomic          /etc/dracut.conf.d/99-blocker-adulte.conf
 Alpine          (aucun)
 ```
@@ -403,7 +402,9 @@ sudo /usr/sbin/blocker-uninstall <1|2|3|4> [TOKEN]
   `commit-config` exigent la phrase tierce (si configurée) et le délai de
   réflexion, puis mettent à jour la baseline correspondante.
 - **`blocker-lockdown-user`** vérifie qu’un compte administrateur actif existe
-  dans `sudo`/`wheel` avant de retirer ces groupes au compte quotidien.
+  dans `sudo`/`wheel`, retire le compte quotidien de `sudo`/`wheel`/`docker`/`lxd`,
+  refuse les règles sudoers explicites, verrouille le mot de passe root et pose
+  les règles de refus sudoers (`zz-blocker-deny-*`) et polkit.
 - **`blocker-os-upgrade`** (Atomic) pose un drapeau pendant la mise à jour pour
   que le self-heal ne réapplique pas `chattr +i`, lance `rpm-ostree upgrade`,
   recharge/redémarre les unités et retire le drapeau.
@@ -431,7 +432,7 @@ phrase est demandée avant chaque phase.
 | 1 | Pose `/run/blocker-adulte/uninstall-in-progress`, désactive et arrête `blocker-guard`, `blocker-resolver`, les timers et `blocker-policies.path`. Le DNS est coupé jusqu’à la phase 4. |
 | 2 | `chattr -i` sur les fichiers protégés, `blocker.conf`, `50-perso.conf` et les copies/empreintes de baseline. |
 | 3 | Supprime policies navigateur, overrides Flatpak, règles OpenSnitch, binaires, unités systemd et liens d’activation. |
-| 4 | Retire l’inclusion nftables et les 6 tables, les règles auditd, les hooks initramfs (restaure `/etc/mkinitcpio.conf` depuis sa sauvegarde si présente), reconstruit l’initramfs, supprime `/var/lib/blocker-adulte`, l’utilisateur `blocker-adulte`, puis redémarre `systemd-resolved`. |
+| 4 | Retire l’inclusion nftables et les 6 tables, les règles auditd, les hooks initramfs (sur Arch, retire uniquement le jeton `blocker-adulte` de `HOOKS` sans restaurer d’ancienne sauvegarde), reconstruit l’initramfs, supprime `/var/lib/blocker-adulte`, l’utilisateur `blocker-adulte`, puis redémarre `systemd-resolved`. |
 
 La **procédure manuelle équivalente** (sans `blocker-uninstall`) est générée
 par l’onglet *Désinstallation* de la console (« Voir la procédure manuelle ») :

@@ -112,9 +112,9 @@ Two requirements are mandatory:
 Distribution specifics:
 
 - **Arch**: the mkinitcpio hook is added to `HOOKS` only when
-  `BLOCKER_MKINITCPIO_HOOK="oui"` is enabled in the console. The file is backed
-  up to `/etc/mkinitcpio.conf.avant-blocker-adulte`; if `mkinitcpio -P` fails,
-  the backup is restored and the installer triggers the rollback.
+  `BLOCKER_MKINITCPIO_HOOK="oui"` is enabled in the console. The original file
+  is kept in the transaction directory; if `mkinitcpio -P` fails, it is restored
+  and the installer triggers the rollback.
 - **Silverblue / Atomic**: binaries and shared data live under
   `/usr/local/{lib,share,sbin}` (persistent via `/var/usrlocal`), missing
   packages are layered with `rpm-ostree install`, Flatpak overrides are
@@ -347,7 +347,7 @@ Debian/Ubuntu   /etc/initramfs-tools/hooks/blocker-adulte
 Fedora/openSUSE /usr/lib/dracut/modules.d/99blocker-adulte/{module-setup.sh,blocker-adulte-prepivot.sh}
 Arch            /etc/initcpio/install/blocker-adulte
                 /etc/initcpio/hooks/blocker-adulte
-                /etc/mkinitcpio.conf.avant-blocker-adulte (when hook enabled)
+                /etc/mkinitcpio.conf (hook added to HOOKS when enabled)
 Atomic          /etc/dracut.conf.d/99-blocker-adulte.conf
 Alpine          (none)
 ```
@@ -394,7 +394,9 @@ sudo /usr/sbin/blocker-uninstall <1|2|3|4> [TOKEN]
   partner passphrase (if configured) and the cooling-off delay, then refresh the
   corresponding baseline.
 - **`blocker-lockdown-user`** verifies that an active administrator account
-  exists in `sudo`/`wheel` before removing those groups from the daily account.
+  exists in `sudo`/`wheel`, removes the daily account from `sudo`/`wheel`/`docker`/`lxd`,
+  refuses explicit sudoers rules, locks the root password and installs the
+  sudoers (`zz-blocker-deny-*`) and polkit deny rules.
 - **`blocker-os-upgrade`** (Atomic) sets a flag during the upgrade so self-heal
   does not re-apply `chattr +i`, runs `rpm-ostree upgrade`, reloads/restarts the
   units, and clears the flag.
@@ -421,7 +423,7 @@ configured, the passphrase is requested before each phase.
 | 1 | Sets `/run/blocker-adulte/uninstall-in-progress`, disables and stops `blocker-guard`, `blocker-resolver`, the timers, and `blocker-policies.path`. DNS is broken until phase 4. |
 | 2 | `chattr -i` on protected files, `blocker.conf`, `50-perso.conf`, and baseline copies/hashes. |
 | 3 | Removes browser policies, Flatpak overrides, OpenSnitch rules, binaries, systemd units, and enablement links. |
-| 4 | Removes the nftables include and the 6 tables, auditd rules, initramfs hooks (restores `/etc/mkinitcpio.conf` from its backup if present), rebuilds the initramfs, removes `/var/lib/blocker-adulte`, the `blocker-adulte` user, then restarts `systemd-resolved`. |
+| 4 | Removes the nftables include and the 6 tables, auditd rules, initramfs hooks (on Arch, strips only the `blocker-adulte` token from `HOOKS` without restoring a stale backup), rebuilds the initramfs, removes `/var/lib/blocker-adulte`, the `blocker-adulte` user, then restarts `systemd-resolved`. |
 
 The **equivalent manual procedure** (without `blocker-uninstall`) is generated
 by the console’s *Uninstall* tab (“View manual procedure”): it covers all four
