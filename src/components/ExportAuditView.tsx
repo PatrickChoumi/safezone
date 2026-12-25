@@ -47,7 +47,7 @@ export function ExportAuditView({ lang, config, personalDomains }: ExportAuditVi
     audit: {
       filename: 'blocker-audit',
       label: m(lang, 'Suite d’audit active v3', 'Active bypass audit suite v3'),
-      content: buildAuditScript(isAtomic),
+      content: buildAuditScript(isAtomic, config.osFamily),
     },
     lockdown: {
       filename: 'blocker-lockdown-user',

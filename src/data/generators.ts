@@ -845,7 +845,9 @@ export function buildManualUninstallProcedure(config: BlockerConfig, lang: Lang)
       ? ['/usr/lib/dracut/modules.d/99blocker-adulte']
       : config.osFamily === 'arch'
       ? ['/etc/initcpio/install/blocker-adulte', '/etc/initcpio/hooks/blocker-adulte']
-      : ['/etc/dracut.conf.d/99-blocker-adulte.conf'];
+      : config.osFamily === 'atomic'
+      ? ['/etc/dracut.conf.d/99-blocker-adulte.conf']
+      : [];
 
   return [
     isEn
@@ -907,6 +909,7 @@ export function buildManualUninstallProcedure(config: BlockerConfig, lang: Lang)
     '      /etc/nftables/blocker-adulte.nft /etc/nftables/blocker-adulte-boot.nft /etc/nftables/blocker-adulte-tunnels.nft \\',
     '      /etc/NetworkManager/dispatcher.d/90-blocker-adulte',
     '  sudo rm -f /etc/opensnitchd/rules/sz-deny-tor-stack.json /etc/opensnitchd/rules/sz-deny-vpn-binaries.json /etc/opensnitchd/rules/sz-deny-proxies.json /etc/opensnitchd/rules/sz-deny-unmanaged-browsers.json',
+    '  sudo rm -f /etc/sudoers.d/zz-blocker-deny-* /etc/polkit-1/rules.d/49-blocker-deny-*.rules',
     `  sudo rm -rf ${libDir} ${shareDir} /etc/blocker-adulte`,
     `  sudo rm -f ${sbinDir}/blocker-audit ${sbinDir}/blocker-edit ${sbinDir}/blocker-uninstall ${sbinDir}/blocker-os-upgrade ${sbinDir}/blocker-lockdown-user`,
     '  sudo rm -f /etc/systemd/system/blocker-*.service /etc/systemd/system/blocker-*.timer /etc/systemd/system/blocker-*.path',
@@ -914,24 +917,26 @@ export function buildManualUninstallProcedure(config: BlockerConfig, lang: Lang)
     '  sudo systemctl daemon-reload',
     '',
     isEn ? '# Phase 4 — initramfs, nftables, auditd, system user' : '# Phase 4 — initramfs, nftables, auditd, utilisateur système',
-    `  sudo rm -rf ${initramfsPaths.join(' ')}${config.osFamily === 'arch' ? '' : ' /etc/mkinitcpio.conf.avant-blocker-adulte'}`,
+    ...(initramfsPaths.length > 0 ? [`  sudo rm -rf ${initramfsPaths.join(' ')}`] : []),
     ...(config.osFamily === 'arch'
       ? [
           '  # Remove only the blocker-adulte token from HOOKS (never restore a stale backup file):',
-          "  sudo sed -i -E '/^HOOKS=/ { s/(^|[[:space:](])blocker-adulte([[:space:]]|\\))/\\1\\2/g; s/[[:space:]]{2,}/ /g; s/HOOKS=\\([[:space:]]+/HOOKS=(/; s/[[:space:]]+\\)/) }' /etc/mkinitcpio.conf",
+          "  sudo sed -i -E '/^HOOKS=/ { s/(^|[[:space:](])blocker-adulte([[:space:]]|\\))/\\1\\2/g; s/[[:space:]]{2,}/ /g; s/HOOKS=\\([[:space:]]+/HOOKS=(/; s/[[:space:]]+\\)/)/ }' /etc/mkinitcpio.conf",
           '  sudo rm -f /etc/mkinitcpio.conf.avant-blocker-adulte',
         ]
       : []),
     isAtomic
       ? '  # If you previously enabled custom initramfs on Silverblue, disable it:\n  sudo rpm-ostree initramfs --disable'
+      : config.osFamily === 'alpine'
+      ? '  # No initramfs generator on Alpine'
       : `  sudo ${profile.initramfsRebuild}`,
     `  sudo sed -i '/blocker-adulte/d' ${profile.nftPersistFile}`,
-    '  sudo nft delete table ip blocker_adulte_nat',
-    '  sudo nft delete table inet blocker_adulte',
-    '  sudo nft delete table inet blocker_adulte_boot',
-    '  sudo nft delete table inet blocker_adulte_tunnels',
-    '  sudo nft delete table ip blocker_adulte_base_nat',
-    '  sudo nft delete table inet blocker_adulte_base',
+    '  sudo nft delete table ip blocker_adulte_nat 2>/dev/null || true',
+    '  sudo nft delete table inet blocker_adulte 2>/dev/null || true',
+    '  sudo nft delete table inet blocker_adulte_boot 2>/dev/null || true',
+    '  sudo nft delete table inet blocker_adulte_tunnels 2>/dev/null || true',
+    '  sudo nft delete table ip blocker_adulte_base_nat 2>/dev/null || true',
+    '  sudo nft delete table inet blocker_adulte_base 2>/dev/null || true',
     '  sudo rm -f /etc/audit/rules.d/blocker-adulte.rules && sudo augenrules --load',
     '  for svc in dnsmasq nftables; do',
     '      st="/var/lib/blocker-adulte/backups/${svc}.state"',

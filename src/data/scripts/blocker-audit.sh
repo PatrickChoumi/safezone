@@ -169,15 +169,22 @@ else
 fi
 
 # 4. Outbound DoT (853), unfiltered DoH (AdGuard 94.140.14.140) & Tor (moria1, dizum)
+# First prove outbound TCP works against a reference that is NOT filtered by
+# nftables (port 80, not 443 which is rejected for DoH IPs). Without this a
+# completely offline host would report every blocked port as a false PASS.
 if command -v timeout >/dev/null 2>&1; then
-    for target in "1.1.1.1/853|DoT 853" "94.140.14.140/443|AdGuard unfiltered DoH" "128.31.0.39/9131|Tor moria1" "45.66.33.45/80|Tor dizum (current)" "194.109.206.212/80|Tor dizum (historical)"; do
-        ep="${target%%|*}"; label="${target#*|}"
-        if timeout 2 bash -c "</dev/tcp/${ep}" 2>/dev/null; then
-            fail "${label} (${ep}) IS OPEN!"
-        else
-            ok "${label} blocked"
-        fi
-    done
+    if timeout 2 bash -c "</dev/tcp/1.1.1.1/80" 2>/dev/null; then
+        for target in "1.1.1.1/853|DoT 853" "94.140.14.140/443|AdGuard unfiltered DoH" "128.31.0.39/9131|Tor moria1" "45.66.33.45/80|Tor dizum (current)" "194.109.206.212/80|Tor dizum (historical)"; do
+            ep="${target%%|*}"; label="${target#*|}"
+            if timeout 2 bash -c "</dev/tcp/${ep}" 2>/dev/null; then
+                fail "${label} (${ep}) IS OPEN!"
+            else
+                ok "${label} blocked"
+            fi
+        done
+    else
+        warn "Outbound connectivity reference (1.1.1.1/80) unreachable — skipping outbound bypass checks (offline?)"
+    fi
 fi
 
 # 5. Browser policies (respect BLOCKER_BROWSERS if configured)
@@ -189,7 +196,9 @@ fi
 policy_validate() {
     local b="$1" f="$2" norm=""
     if command -v python3 >/dev/null 2>&1; then
-        if ! python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "${f}" >/dev/null 2>&1; then
+        if ! python3 -c 'import json,sys
+with open(sys.argv[1], encoding="utf-8") as fh:
+    json.load(fh)' "${f}" >/dev/null 2>&1; then
             fail "Policy INVALID JSON: ${f}"
             return
         fi
@@ -232,13 +241,22 @@ if command -v snap >/dev/null 2>&1 && snap list chromium >/dev/null 2>&1; then
     fi
 fi
 
-if command -v flatpak >/dev/null 2>&1 && [[ "${ENABLED_BROWSERS}" == *",firefox,"* ]]; then
-    fp_override="$(flatpak override --system --show org.mozilla.firefox 2>/dev/null || true)"
-    if grep -q '/etc/firefox/policies' <<< "${fp_override}"; then
-        ok "Flatpak Firefox override active"
-    else
-        warn "Flatpak Firefox override missing (run blocker-apply-policies)"
-    fi
+if command -v flatpak >/dev/null 2>&1; then
+    for fp_entry in \
+        "firefox|org.mozilla.firefox|/etc/firefox/policies" \
+        "chrome|com.google.Chrome|/etc/opt/chrome/policies" \
+        "chromium|org.chromium.Chromium|/etc/chromium/policies" \
+        "brave|com.brave.Browser|/etc/brave/policies" \
+        "edge|com.microsoft.Edge|/etc/opt/edge/policies"; do
+        fp_b="${fp_entry%%|*}"; fp_rest="${fp_entry#*|}"; fp_app="${fp_rest%%|*}"; fp_path="${fp_rest#*|}"
+        [[ "${ENABLED_BROWSERS}" == *",${fp_b},"* ]] || continue
+        fp_override="$(flatpak override --system --show "${fp_app}" 2>/dev/null || true)"
+        if grep -qF "${fp_path}" <<< "${fp_override}"; then
+            ok "Flatpak ${fp_b} override active (${fp_app})"
+        else
+            warn "Flatpak ${fp_b} override missing (${fp_app}; run blocker-apply-policies)"
+        fi
+    done
 fi
 
 # 5b. Unmanaged browser & Tor launcher detection (bypass risk!)
@@ -248,7 +266,7 @@ for bin in torbrowser-launcher tor opera vivaldi vivaldi-stable librewolf waterf
     fi
 done
 if command -v flatpak >/dev/null 2>&1; then
-    for app_id in org.torproject.torbrowser-launcher com.opera.Opera com.vivaldi.Vivaldi io.gitlab.librewolf-community app.zen_browser.zen net.waterfox.waterfox; do
+    for app_id in org.torproject.torbrowser-launcher com.opera.Opera com.vivaldi.Vivaldi io.gitlab.librewolf-community app.zen_browser.zen net.waterfox.waterfox org.gnome.Epiphany; do
         if flatpak info "${app_id}" >/dev/null 2>&1; then
             warn "Unmanaged Flatpak browser/Tor detected: ${app_id} (outside managed policies)"
         fi
@@ -350,7 +368,13 @@ fi
 # 7. auditd status
 if [[ -e /etc/audit/rules.d/blocker-adulte.rules ]] && command -v auditctl >/dev/null 2>&1; then
     nb="$(auditctl -l 2>/dev/null | grep -c blocker-adulte || true)"
-    if [[ "${nb}" -gt 0 ]]; then ok "auditd watching ${nb} rules"; else warn "auditd rules installed but not loaded"; fi
+    if [[ "${nb}" -eq @@SZ_1@@ ]]; then
+        ok "auditd watching all ${nb} blocker-adulte rules"
+    elif [[ "${nb}" -gt 0 ]]; then
+        warn "auditd loaded only ${nb}/@@SZ_1@@ blocker-adulte rules (missing watches)"
+    else
+        warn "auditd rules installed but not loaded (0/@@SZ_1@@)"
+    fi
 fi
 
 # 8. Blocklist freshness check (20-combined.conf updated automatically by blocker-list-update.timer)

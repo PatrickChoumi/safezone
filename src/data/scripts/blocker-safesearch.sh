@@ -27,15 +27,30 @@ if [[ -r "${CONF}" ]]; then source "${CONF}"; fi
 case "${BLOCKER_SAFESEARCH:-oui}" in
     non|no|0)
         if [[ -e "${OUT}" ]]; then
+            prev_off=""
+            if [[ "${NO_RESTART}" -eq 0 ]] && systemctl is-active --quiet blocker-resolver.service 2>/dev/null; then
+                prev_off="$(mktemp)"
+                if ! cp -a "${OUT}" "${prev_off}"; then
+                    rm -f "${prev_off}"
+                    echo "[safesearch] ERROR: failed to back up ${OUT} before disabling." >&2
+                    exit 1
+                fi
+            fi
             if ! rm -f "${OUT}"; then
+                [[ -n "${prev_off}" ]] && rm -f "${prev_off}"
                 echo "[safesearch] ERROR: failed to remove ${OUT}." >&2
                 exit 1
             fi
-            if [[ "${NO_RESTART}" -eq 0 ]] && systemctl is-active --quiet blocker-resolver.service 2>/dev/null; then
-                if ! systemctl reload-or-restart blocker-resolver.service 2>/dev/null; then
-                    echo "[safesearch] ERROR: failed to reload blocker-resolver.service." >&2
+            if [[ -n "${prev_off}" ]]; then
+                if ! systemctl restart blocker-resolver.service 2>/dev/null; then
+                    install -m 0644 "${prev_off}" "${OUT}" || true
+                    label_blocklist "${OUT}"
+                    systemctl restart blocker-resolver.service 2>/dev/null || true
+                    rm -f "${prev_off}"
+                    echo "[safesearch] ERROR: failed to restart blocker-resolver.service; previous SafeSearch config restored." >&2
                     exit 1
                 fi
+                rm -f "${prev_off}"
             fi
         fi
         exit 0
@@ -146,7 +161,14 @@ fi
 label_blocklist "${OUT}"
 if [[ "${NO_RESTART}" -eq 0 ]] && systemctl is-active --quiet blocker-resolver.service 2>/dev/null; then
     if ! systemctl restart blocker-resolver.service 2>/dev/null; then
-        echo "[safesearch] ERROR: blocker-resolver.service restart failed after updating ${OUT}." >&2
+        if [[ -n "${PREV}" && -f "${PREV}" ]]; then
+            install -m 0644 "${PREV}" "${OUT}" || true
+            label_blocklist "${OUT}"
+        else
+            rm -f "${OUT}" || true
+        fi
+        systemctl restart blocker-resolver.service 2>/dev/null || true
+        echo "[safesearch] ERROR: blocker-resolver.service restart failed after updating ${OUT}; previous config restored." >&2
         exit 1
     fi
 fi

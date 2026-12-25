@@ -21,7 +21,7 @@ nft_table_has_rules() {
     local family="$1" name="$2" out=""
     out="$(nft list table "${family}" "${name}" 2>/dev/null)" || return 1
     case "${family}:${name}" in
-        ip:blocker_adulte_nat) grep -qE 'redirect to :53' <<< "${out}" ;;
+        ip:blocker_adulte_nat) grep -qE 'redirect to :53' <<< "${out}" && grep -q 'chain prerouting' <<< "${out}" && grep -qE 'iifname != "veth\*"' <<< "${out}" && grep -qE 'iifname != "virbr\*"' <<< "${out}" ;;
         inet:blocker_adulte) grep -qE '(reject|drop)' <<< "${out}" ;;
         inet:blocker_adulte_tunnels) grep -qE '(reject|drop)' <<< "${out}" ;;
         *) [[ -n "${out}" ]] ;;

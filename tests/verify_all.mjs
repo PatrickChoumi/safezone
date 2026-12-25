@@ -846,8 +846,19 @@ for (const prof of PROFILES) {
   assert(r.status === 0 && r.stdout.includes('4 engine(s) locked'), 'blocker-safesearch locks 4 verified engines');
   assert(ssOut.includes('address=/www2.bing.com/216.239.38.120'), 'blocker-safesearch includes www2.bing.com');
   assert(ssOut.includes('address=/www.google.com/2001:4860:4802:32::78'), 'blocker-safesearch includes IPv6 VIP');
-  assert(ssOut.includes('address=/google.com/'), 'blocker-safesearch covers bare google.com');
-  assert(ssOut.includes('address=/google.cm/') && ssOut.includes('address=/google.com.ng/') && ssOut.includes('address=/google.com.eg/'), 'blocker-safesearch covers Google country domains');
+  assert(
+    !ssOut.includes('address=/google.com/') &&
+      !ssOut.includes('address=/google.cm/') &&
+      !ssOut.includes('address=/google.com.ng/') &&
+      !ssOut.includes('address=/google.com.eg/'),
+    'blocker-safesearch never blocks Google apex (google.com / google.<tld>)'
+  );
+  assert(
+    ssOut.includes('address=/www.google.cm/') &&
+      ssOut.includes('address=/www.google.com.ng/') &&
+      ssOut.includes('address=/www.google.com.eg/'),
+    'blocker-safesearch covers www.google.<country> domains'
+  );
   assert(!ssOut.includes('yandex'), 'blocker-safesearch excludes Yandex');
 
   // 4.6: one engine failing DNS must keep its previous entries (per-engine preservation)
@@ -905,6 +916,8 @@ for (const prof of PROFILES) {
   const groupMembership = {
     guardian: 'guardian wheel',
     lockedadmin: 'lockedadmin wheel',
+    npadmin: 'npadmin wheel',
+    lkadmin: 'lkadmin wheel',
     alice: 'alice wheel sudo docker lxd',
     nosudo: 'nosudo users',
   };
@@ -947,6 +960,8 @@ exit 2
 if [[ "$1" == "-S" ]]; then
   case "$2" in
     lockedadmin) echo "lockedadmin L 2026-01-01"; exit 0 ;;
+    npadmin) echo "npadmin NP 2026-01-01"; exit 0 ;;
+    lkadmin) echo "lkadmin LK 2026-01-01"; exit 0 ;;
     root) if [[ -f "${rootLockedFile}" ]]; then echo "root L 2026-01-01"; else echo "root P 2026-01-01"; fi; exit 0 ;;
     *) echo "$2 P 2026-01-01"; exit 0 ;;
   esac
@@ -987,6 +1002,16 @@ grep -q '!ALL' "$2"
   assert(spawnSync('bash', [f, 'ghost', 'alice'], { env, encoding: 'utf8' }).status === 1, 'lockdown-user rejects missing admin');
   assert(spawnSync('bash', [f, 'nosudo', 'alice'], { env, encoding: 'utf8' }).status === 1, 'lockdown-user aborts if admin lacks sudo/wheel');
   assert(spawnSync('bash', [f, 'lockedadmin', 'alice'], { env, encoding: 'utf8' }).status === 1, 'lockdown-user aborts if admin password is locked');
+  const rNp = spawnSync('bash', [f, 'npadmin', 'alice'], { env, encoding: 'utf8' });
+  assert(
+    rNp.status === 1 && rNp.stderr.includes("status 'NP'") && rNp.stderr.includes('expected P'),
+    'lockdown-user aborts if admin password status is NP (no password)'
+  );
+  const rLk = spawnSync('bash', [f, 'lkadmin', 'alice'], { env, encoding: 'utf8' });
+  assert(
+    rLk.status === 1 && rLk.stderr.includes("status 'LK'") && rLk.stderr.includes('expected P'),
+    'lockdown-user aborts if admin password status is LK (locked, must require P)'
+  );
   assert(spawnSync('bash', [f, 'root', 'alice'], { env, encoding: 'utf8' }).status === 1, 'lockdown-user rejects root as daily account');
 
   // Explicit sudoers.d rule for the daily account must abort the lockdown
@@ -1238,8 +1263,41 @@ esac
 exit 0
 `
   );
-  writeExec(path.join(mockBin, 'timeout'), '#!/usr/bin/env bash\nexit 1\n'); // simulate closed bypass ports
-  writeExec(path.join(mockBin, 'auditctl'), '#!/usr/bin/env bash\nexit 0\n');
+  writeExec(
+    path.join(mockBin, 'timeout'),
+    `#!/usr/bin/env bash
+if [[ "\${MOCK_TCP_ONLINE:-0}" == "1" && "$*" == *"1.1.1.1/80"* ]]; then exit 0; fi
+exit 1
+`
+  );
+  writeExec(
+    path.join(mockBin, 'auditctl'),
+    `#!/usr/bin/env bash
+if [[ "$1" == "-l" ]]; then
+    n="\${MOCK_AUDIT_RULES:-0}"
+    for ((i=0; i<n; i++)); do echo "-w /tmp/f$i -k blocker-adulte"; done
+fi
+exit 0
+`
+  );
+  writeExec(
+    path.join(mockBin, 'flatpak'),
+    `#!/usr/bin/env bash
+if [[ "$1" == "override" ]]; then
+    app="\${@: -1}"
+    case "\${MOCK_FLATPAK:-none}:$app" in
+        active:org.mozilla.firefox) echo "--filesystem=/etc/firefox/policies:ro" ;;
+        active:com.google.Chrome) echo "--filesystem=/etc/opt/chrome/policies:ro" ;;
+        active:org.chromium.Chromium) echo "--filesystem=/etc/chromium/policies:ro" ;;
+        active:com.brave.Browser) echo "--filesystem=/etc/brave/policies:ro" ;;
+        active:com.microsoft.Edge) echo "--filesystem=/etc/opt/edge/policies:ro" ;;
+    esac
+    exit 0
+fi
+if [[ "$1" == "info" && "\${MOCK_FLATPAK_EPIPHANY:-0}" == "1" && "$2" == "org.gnome.Epiphany" ]]; then exit 0; fi
+exit 1
+`
+  );
   writeMockStat(mockBin);
   writeExec(path.join(mockBin, 'dig'), `#!/usr/bin/env bash\nif echo "$*" | grep -q 'dns.google'; then echo '8.8.8.8'; else echo '0.0.0.0'; fi\n`);
   const f = writeExec(path.join(sbox, 'audit.sh'), bg.buildAuditScript(false));
@@ -1298,6 +1356,99 @@ echo '0.0.0.0'
     encoding: 'utf8',
   });
   assert(rOk.status === 0 && rOk.stdout.includes('0 fail'), 'blocker-audit exits 0 with 0 fail on healthy system');
+  assert(
+    rOk.stdout.includes('Outbound connectivity reference (1.1.1.1/80) unreachable') &&
+      !rOk.stdout.includes('DoT 853 blocked') &&
+      !rOk.stdout.includes('AdGuard unfiltered DoH blocked') &&
+      !rOk.stdout.includes('Tor moria1 blocked'),
+    'blocker-audit warns and never false-PASSES outbound checks when reference is unreachable (offline)'
+  );
+  const rOnline = spawnSync('bash', [fOk], {
+    env: { ...process.env, MOCK_TCP_ONLINE: '1', PATH: `${mockBin}:${process.env.PATH}` },
+    encoding: 'utf8',
+  });
+  assert(
+    rOnline.status === 0 &&
+      rOnline.stdout.includes('DoT 853 blocked') &&
+      rOnline.stdout.includes('AdGuard unfiltered DoH blocked') &&
+      !rOnline.stdout.includes('Outbound connectivity reference (1.1.1.1/80) unreachable'),
+    'blocker-audit checks outbound bypasses when reference is reachable'
+  );
+
+  // Auditd watch threshold must match the exact number of installed rules (34 or 35 with sysconfig)
+  const rulesFile = path.join(sbox, 'blocker-adulte.rules');
+  fs.writeFileSync(rulesFile, '-w /tmp/example -p wa -k blocker-adulte\n');
+  const fAuditd = writeExec(
+    path.join(sbox, 'audit-auditd.sh'),
+    fs.readFileSync(fOk, 'utf8').replaceAll('/etc/audit/rules.d/blocker-adulte.rules', rulesFile)
+  );
+  const rAuditdFull = spawnSync('bash', [fAuditd], {
+    env: { ...process.env, MOCK_AUDIT_RULES: '34', PATH: `${mockBin}:${process.env.PATH}` },
+    encoding: 'utf8',
+  });
+  assert(
+    rAuditdFull.status === 0 && rAuditdFull.stdout.includes('auditd watching all 34 blocker-adulte rules'),
+    'blocker-audit passes when all 34 expected auditd rules are loaded'
+  );
+  const rAuditdPartial = spawnSync('bash', [fAuditd], {
+    env: { ...process.env, MOCK_AUDIT_RULES: '30', PATH: `${mockBin}:${process.env.PATH}` },
+    encoding: 'utf8',
+  });
+  assert(
+    rAuditdPartial.stdout.includes('auditd loaded only 30/34 blocker-adulte rules (missing watches)'),
+    'blocker-audit warns when only part of auditd rules are loaded'
+  );
+  const rAuditdZero = spawnSync('bash', [fAuditd], {
+    env: { ...process.env, MOCK_AUDIT_RULES: '0', PATH: `${mockBin}:${process.env.PATH}` },
+    encoding: 'utf8',
+  });
+  assert(
+    rAuditdZero.stdout.includes('auditd rules installed but not loaded (0/34)'),
+    'blocker-audit warns with 0/34 when auditd rules are not loaded'
+  );
+  assert(
+    bg.buildAuditScript(false, 'rhel').includes('-eq 35') &&
+      bg.buildAuditScript(false, 'debian').includes('-eq 34') &&
+      bg.buildAuditScript(true).includes('-eq 35') &&
+      bg.buildAuditScript(false).includes('with open(sys.argv[1], encoding="utf-8")') &&
+      !bg.buildAuditScript(false).includes('json.load(open('),
+    'audit script renders 35 watches for rhel/atomic, 34 otherwise, and closes JSON policy files safely'
+  );
+
+  // Flatpak overrides for the 5 managed browsers + unmanaged Epiphany detection
+  const rFpActive = spawnSync('bash', [fOk], {
+    env: {
+      ...process.env,
+      MOCK_FLATPAK: 'active',
+      MOCK_FLATPAK_EPIPHANY: '1',
+      PATH: `${mockBin}:${process.env.PATH}`,
+    },
+    encoding: 'utf8',
+  });
+  for (const [b, app] of [
+    ['firefox', 'org.mozilla.firefox'],
+    ['chrome', 'com.google.Chrome'],
+    ['chromium', 'org.chromium.Chromium'],
+    ['brave', 'com.brave.Browser'],
+    ['edge', 'com.microsoft.Edge'],
+  ]) {
+    assert(
+      rFpActive.stdout.includes(`Flatpak ${b} override active (${app})`),
+      `blocker-audit reports Flatpak ${b} override active`
+    );
+  }
+  assert(
+    rFpActive.stdout.includes('Unmanaged Flatpak browser/Tor detected: org.gnome.Epiphany'),
+    'blocker-audit flags org.gnome.Epiphany as unmanaged Flatpak browser'
+  );
+  const rFpMissing = spawnSync('bash', [fOk], {
+    env: { ...process.env, MOCK_FLATPAK: 'missing-firefox', PATH: `${mockBin}:${process.env.PATH}` },
+    encoding: 'utf8',
+  });
+  assert(
+    rFpMissing.stdout.includes('Flatpak firefox override missing (org.mozilla.firefox; run blocker-apply-policies)'),
+    'blocker-audit warns with app id when a Flatpak override is missing'
+  );
 
   // 4.5: world-readable blocker.conf must be reported as a failure
   writeMockStat(mockBin, '644 0');
@@ -1490,10 +1641,29 @@ if [[ "$1" == "restart" ]]; then echo "RESTART: $2" >> "${logFile}"; exit 0; fi
 if [[ "$1" == "enable" ]]; then echo "ENABLE: $2" >> "${logFile}"; exit 0; fi
 if [[ "$1" == "unmask" ]]; then echo "UNMASK: $2" >> "${logFile}"; exit 0; fi
 `);
-  writeExec(path.join(mockBin, 'nft'), `#!/usr/bin/env bash
-if [[ "$1" == "list" ]]; then exit 1; fi
+  writeExec(
+    path.join(mockBin, 'nft'),
+    `#!/usr/bin/env bash
+if [[ "$1" == "list" ]]; then
+    st="\${MOCK_NFT_STATE:-missing}"
+    [[ "$st" == "missing" ]] && exit 1
+    case "$*" in
+      *"ip blocker_adulte_nat"*)
+        pre='chain prerouting { iifname != "veth*" iifname != "virbr*" meta l4proto { tcp, udp } th dport 53 redirect to :53; }'
+        if [[ "$st" == "no-prerouting" ]]; then pre='chain output { meta l4proto { tcp, udp } th dport 53 redirect to :53; } iifname != "veth*" iifname != "virbr*"'; fi
+        if [[ "$st" == "no-veth" ]]; then pre='chain prerouting { iifname != "virbr*" meta l4proto { tcp, udp } th dport 53 redirect to :53; }'; fi
+        if [[ "$st" == "no-virbr" ]]; then pre='chain prerouting { iifname != "veth*" meta l4proto { tcp, udp } th dport 53 redirect to :53; }'; fi
+        echo "table ip blocker_adulte_nat { chain output { meta l4proto { tcp, udp } th dport 53 redirect to :53; } $pre }"
+        ;;
+      *"inet blocker_adulte_tunnels"*) echo 'table inet blocker_adulte_tunnels { chain output { udp dport 51820 drop; } }' ;;
+      *"inet blocker_adulte"*) echo 'table inet blocker_adulte { chain output { tcp dport 853 reject; } }' ;;
+      *) exit 1 ;;
+    esac
+    exit 0
+fi
 if [[ "$1" == "-f" ]]; then echo "NFT: $2" >> "${logFile}"; exit 0; fi
-`);
+`
+  );
   writeExec(path.join(mockBin, 'sleep'), '#!/usr/bin/env bash\nexit 99\n'); // break infinite loop after 1 iteration
   writeExec(path.join(mockBin, 'systemd-notify'), `#!/usr/bin/env bash\necho "NOTIFY: $*" >> "${logFile}"\n`);
   fs.writeFileSync(path.join(sbox, 'blocker.conf'), 'BLOCKER_GUARD_INTERVAL="0"\n');
@@ -1591,6 +1761,28 @@ if [[ "$1" == "-f" ]]; then echo "NFT: $2" >> "${logFile}"; exit 0; fi
   const staleLockLog = fs.readFileSync(logFile, 'utf8');
   assert(staleLockLog.includes('RESTART: blocker-resolver.service'), 'blocker-guard ignores stale list-update lock older than 15 min');
   fs.rmSync(updLock);
+
+  // Complete nftables output satisfies the guard (no reload); any missing nat
+  // element (chain prerouting, veth* or virbr* exclusion) must trigger repair.
+  const nftEnv = {
+    ...process.env,
+    MOCK_IS_ACTIVE_RC: '0',
+    MOCK_ACTIVE_MONO: '1999000000',
+    PATH: `${mockBin}:${process.env.PATH}`,
+  };
+  fs.writeFileSync(logFile, '');
+  spawnSync('bash', [f], { env: { ...nftEnv, MOCK_NFT_STATE: 'valid' }, encoding: 'utf8' });
+  const validNftLog = fs.readFileSync(logFile, 'utf8');
+  assert(!validNftLog.includes('NFT:'), 'blocker-guard accepts complete nftables tables without reloading');
+  for (const state of ['no-prerouting', 'no-veth', 'no-virbr']) {
+    fs.writeFileSync(logFile, '');
+    spawnSync('bash', [f], { env: { ...nftEnv, MOCK_NFT_STATE: state }, encoding: 'utf8' });
+    const incompleteLog = fs.readFileSync(logFile, 'utf8');
+    assert(
+      incompleteLog.includes('NFT: /etc/nftables/blocker-adulte.nft'),
+      `blocker-guard reloads nftables when nat table is incomplete (${state})`
+    );
+  }
   fs.rmSync(path.join(mockBin, 'dig'));
 }
 
@@ -1999,6 +2191,32 @@ if [[ "$1" == "unmask" ]]; then echo "UNMASK: $2" >> "${logFile}"; exit 0; fi
   writeExec(path.join(mockBin, 'dig'), '#!/usr/bin/env bash\nexit 0\n');
   const rEmpty = spawnSync('bash', [fSs], { env: { ...process.env, PATH: `${mockBin}:${process.env.PATH}` }, encoding: 'utf8' });
   assert(rEmpty.status === 1 && rEmpty.stderr.includes('no engine resolved'), 'safesearch exits 1 if no engine resolves and no prior file exists');
+
+  // Disable + restart failure restores previous 05-safesearch.conf and exits 1
+  const ssTarget = path.join(blDir, '05-safesearch.conf');
+  const prevSs = 'address=/www.google.com/216.239.38.120\n';
+  fs.writeFileSync(ssTarget, prevSs);
+  fs.writeFileSync(path.join(sbox, 'ss.conf'), 'BLOCKER_SAFESEARCH="non"\n');
+  writeExec(path.join(mockBin, 'systemctl'), `#!/usr/bin/env bash\nif [[ "$1" == "is-active" ]]; then exit 0; fi\nif [[ "$1" == "restart" ]]; then echo "restart fail" >&2; exit 1; fi\nexit 0\n`);
+  const rOffFail = spawnSync('bash', [fSs], { env: { ...process.env, PATH: `${mockBin}:${process.env.PATH}` }, encoding: 'utf8' });
+  assert(
+    rOffFail.status === 1 &&
+      rOffFail.stderr.includes('previous SafeSearch config restored') &&
+      fs.readFileSync(ssTarget, 'utf8') === prevSs,
+    'safesearch disable failure restores previous 05-safesearch.conf'
+  );
+
+  // Enable + restart failure restores previous 05-safesearch.conf and exits 1
+  fs.writeFileSync(path.join(sbox, 'ss.conf'), 'BLOCKER_SAFESEARCH="oui"\nBLOCKER_UPSTREAM_1="94.140.14.15"\n');
+  writeExec(path.join(mockBin, 'dig'), `#!/usr/bin/env bash\nif echo "$*" | grep -q -- '-tAAAA'; then echo '2001:4860:4802:32::78'; else echo '216.239.38.120'; fi\n`);
+  writeExec(path.join(mockBin, 'dnsmasq'), '#!/usr/bin/env bash\nexit 0\n');
+  const rOnFail = spawnSync('bash', [fSs], { env: { ...process.env, PATH: `${mockBin}:${process.env.PATH}` }, encoding: 'utf8' });
+  assert(
+    rOnFail.status === 1 &&
+      rOnFail.stderr.includes('previous config restored') &&
+      fs.readFileSync(ssTarget, 'utf8') === prevSs,
+    'safesearch update failure restores previous 05-safesearch.conf'
+  );
 }
 
 // 4o. blocker-audit full failure matrix (unit down, stub leak, DNAT bypass, SafeSearch mismatch, nft missing, DoT open)
@@ -2010,7 +2228,7 @@ if [[ "$1" == "unmask" ]]; then echo "UNMASK: $2" >> "${logFile}"; exit 0; fi
   fs.writeFileSync(ssFile, 'address=/www.google.com/216.239.38.120\n');
   writeExec(path.join(mockBin, 'systemctl'), `#!/usr/bin/env bash\nif [[ "$*" == *"blocker-guard.service"* ]]; then exit 3; fi\nexit 0\n`);
   writeExec(path.join(mockBin, 'nft'), `#!/usr/bin/env bash\nif [[ "$*" == *"tunnels"* ]]; then exit 1; fi\nexit 0\n`);
-  writeExec(path.join(mockBin, 'timeout'), `#!/usr/bin/env bash\nif [[ "$*" == *"1.1.1.1/853"* ]]; then exit 0; fi\nexit 1\n`);
+  writeExec(path.join(mockBin, 'timeout'), `#!/usr/bin/env bash\nif [[ "$*" == *"1.1.1.1/80"* ]]; then exit 0; fi\nif [[ "$*" == *"1.1.1.1/853"* ]]; then exit 0; fi\nexit 1\n`);
   writeExec(path.join(mockBin, 'auditctl'), '#!/usr/bin/env bash\nexit 0\n');
   writeExec(
     path.join(mockBin, 'dig'),
@@ -2033,6 +2251,7 @@ echo '0.0.0.0'
   assert(r.stdout.includes('SafeSearch mismatch: www.google.com'), 'audit flags SafeSearch hijack');
   assert(r.stdout.includes('nftables table MISSING: inet blocker_adulte_tunnels'), 'audit flags missing tunnels table');
   assert(r.stdout.includes('DoT 853 (1.1.1.1/853) IS OPEN!'), 'audit flags open DoT port 853');
+  assert(!r.stdout.includes('Outbound connectivity reference (1.1.1.1/80) unreachable'), 'audit runs outbound checks when reference is reachable');
 }
 
 // 4p. blocker-edit commit-config two-step pending flow (C3)
@@ -2049,7 +2268,8 @@ echo '0.0.0.0'
   writeExec(path.join(mockBin, 'systemctl'), `#!/usr/bin/env bash\necho "$*" >> "${restartLog}"\nexit 0\n`);
   const confPath = path.join(sbox, 'blocker.conf');
   const origConf = 'BLOCKER_COOLING_OFF_HOURS="12"\nBLOCKER_PARTNER_SHA256=""\n# original\n';
-  const newConf = 'BLOCKER_COOLING_OFF_HOURS="24"\nBLOCKER_PARTNER_SHA256=""\n# candidate\n';
+  // Minimal valid config: only cooling-off + empty partner hash must be accepted.
+  const newConf = 'BLOCKER_COOLING_OFF_HOURS="24"\nBLOCKER_PARTNER_SHA256=""\n';
   const newConf2 = 'BLOCKER_COOLING_OFF_HOURS="48"\nBLOCKER_PARTNER_SHA256=""\n# candidate-v2\n';
   fs.writeFileSync(confPath, origConf);
   fs.writeFileSync(path.join(baseDir, 'blocker.conf'), origConf);
@@ -2080,7 +2300,57 @@ echo '0.0.0.0'
   r = spawnSync('bash', [f, 'commit-config', badCand], { env, encoding: 'utf8' });
   assert(r.status === 1 && r.stderr.includes('invalid shell syntax') && !fs.existsSync(pendingPath), 'commit-config rejects syntactically invalid candidate');
 
-  // Stage a valid candidate -> pending file created, cooling-off starts, active config untouched
+  // Semantic validation rejects malformed keys before staging anything
+  const invalidCandidates = [
+    ['bool', 'BLOCKER_SAFESEARCH="maybe"\n', 'BLOCKER_SAFESEARCH must be'],
+    ['upstream', 'BLOCKER_UPSTREAM_1="999.1.1.1"\n', 'BLOCKER_UPSTREAM_1 must be a valid IPv4 or IPv6 address'],
+    ['hash-format', 'BLOCKER_PARTNER_SHA256="deadbeef"\n', 'BLOCKER_PARTNER_SHA256 must be empty or pbkdf2-sha256'],
+    ['hash-iter', `BLOCKER_PARTNER_SHA256="pbkdf2-sha256:99999:00112233445566778899aabbccddeeff:${'a'.repeat(64)}"\n`, 'iteration count must be between 100000 and 5000000'],
+    ['sources', 'BLOCKER_LIST_SOURCES="hosts|http://insecure.example/list"\n', 'BLOCKER_LIST_SOURCES lines must be fmt|https://'],
+    ['browsers', 'BLOCKER_BROWSERS="firefox,opera"\n', 'BLOCKER_BROWSERS must be a comma-separated subset'],
+    ['max-bytes', 'BLOCKER_LIST_MAX_BYTES="512"\n', 'BLOCKER_LIST_MAX_BYTES must be an integer >= 1024'],
+    ['timeout', 'BLOCKER_LIST_TIMEOUT="2"\n', 'BLOCKER_LIST_TIMEOUT must be an integer >= 5'],
+    ['interval', 'BLOCKER_GUARD_INTERVAL="2"\n', 'BLOCKER_GUARD_INTERVAL must be an integer >= 5'],
+    ['cooling', 'BLOCKER_COOLING_OFF_HOURS="abc"\n', 'BLOCKER_COOLING_OFF_HOURS must be numeric'],
+  ];
+  for (const [name, body, expected] of invalidCandidates) {
+    const badSem = path.join(sbox, `bad-sem-${name}.conf`);
+    fs.writeFileSync(badSem, body);
+    const rBad = spawnSync('bash', [f, 'commit-config', badSem], { env, encoding: 'utf8' });
+    assert(
+      rBad.status === 1 &&
+        rBad.stderr.includes(expected) &&
+        rBad.stderr.includes('failed semantic validation') &&
+        !fs.existsSync(pendingPath),
+      `commit-config rejects invalid candidate (${name}) without staging`
+    );
+  }
+  // Valid IPv6 upstream must pass semantic validation
+  {
+    const v6Cand = path.join(sbox, 'valid-v6.conf');
+    fs.writeFileSync(v6Cand, 'BLOCKER_UPSTREAM_1="2606:4700:4700::1111"\nBLOCKER_BROWSERS="firefox,edge"\n');
+    // Use a temp state dir so the real flow's cooling-off timer/state is untouched
+    const sboxV6 = path.join(sbox, 'v6');
+    const stateV6 = path.join(sboxV6, 'state');
+    const runV6 = path.join(sboxV6, 'run');
+    fs.mkdirSync(stateV6, { recursive: true });
+    fs.mkdirSync(runV6, { recursive: true });
+    const confV6 = path.join(sboxV6, 'blocker.conf');
+    fs.writeFileSync(confV6, 'BLOCKER_COOLING_OFF_HOURS="1"\n');
+    const fV6 = writeExec(
+      path.join(sbox, 'edit-v6.sh'),
+      bg
+        .buildBlockerEditScript(false)
+        .replace('[[ "$(id -u)" -eq 0 ]] || { echo "Run as root (sudo)." >&2; exit 1; }', '# bypass root')
+        .replaceAll('/etc/blocker-adulte/blocker.conf', confV6)
+        .replaceAll('/var/lib/blocker-adulte', stateV6)
+        .replaceAll('/run/blocker-adulte', runV6)
+    );
+    const rV6 = spawnSync('bash', [fV6, 'commit-config', v6Cand], { env, encoding: 'utf8' });
+    assert(rV6.status === 1 && rV6.stdout.includes('Edit cooling-off started (1h)'), 'commit-config accepts valid IPv6 upstream and browser subset candidate');
+  }
+
+  // Stage a valid minimal candidate -> pending file created, cooling-off starts, active config untouched
   const cand1 = path.join(sbox, 'candidate1.conf');
   fs.writeFileSync(cand1, newConf);
   r = spawnSync('bash', [f, 'commit-config', cand1], { env, encoding: 'utf8' });
@@ -2089,6 +2359,15 @@ echo '0.0.0.0'
   assert((fs.statSync(pendingPath).mode & 0o777) === 0o600, 'pending candidate config is root-only (0600)');
   assert(fs.readFileSync(confPath, 'utf8') === origConf, 'staged candidate does not touch live blocker.conf');
   assert(fs.readFileSync(path.join(baseDir, 'blocker.conf'), 'utf8') === origConf, 'staged candidate does not touch baseline');
+
+  // Pending config is re-validated before apply: tampered pending must be refused
+  fs.writeFileSync(pendingPath, 'BLOCKER_SAFESEARCH="maybe"\n', { mode: 0o600 });
+  r = spawnSync('bash', [f, 'commit-config'], { env, encoding: 'utf8' });
+  assert(
+    r.status === 1 && r.stderr.includes('pending configuration failed semantic validation') && fs.readFileSync(confPath, 'utf8') === origConf,
+    'commit-config re-validates pending candidate semantics before apply'
+  );
+  fs.writeFileSync(pendingPath, newConf, { mode: 0o600 });
 
   // Retry before delay is refused
   r = spawnSync('bash', [f, 'commit-config'], { env, encoding: 'utf8' });
@@ -2130,6 +2409,80 @@ echo '0.0.0.0'
   );
 }
 
+// 4p-bis. commit-config rolls back to the previous config when service restart fails
+{
+  const sbox = path.join(tmp, 'edit-cc-rollback');
+  const stateDir = path.join(sbox, 'state');
+  const baseDir = path.join(stateDir, 'baseline');
+  const runDir = path.join(sbox, 'run');
+  const mockBin = path.join(sbox, 'bin');
+  fs.mkdirSync(baseDir, { recursive: true });
+  fs.mkdirSync(runDir, { recursive: true });
+  fs.mkdirSync(mockBin, { recursive: true });
+  const restartLog = path.join(sbox, 'restarts.log');
+  writeExec(
+    path.join(mockBin, 'systemctl'),
+    `#!/usr/bin/env bash
+echo "$*" >> "${restartLog}"
+if [[ "$1" == "restart" ]]; then echo "simulated restart failure" >&2; exit 1; fi
+exit 0
+`
+  );
+  const confPath = path.join(sbox, 'blocker.conf');
+  const origConf = 'BLOCKER_COOLING_OFF_HOURS="12"\nBLOCKER_PARTNER_SHA256=""\n# previous\n';
+  const candidate = 'BLOCKER_COOLING_OFF_HOURS="24"\nBLOCKER_PARTNER_SHA256=""\n';
+  fs.writeFileSync(confPath, origConf);
+  fs.writeFileSync(path.join(baseDir, 'blocker.conf'), origConf);
+  fs.writeFileSync(
+    path.join(baseDir, 'blocker.conf.sha256'),
+    `${crypto.createHash('sha256').update(origConf).digest('hex')}  ${confPath}\n`
+  );
+  const pendingDir = path.join(stateDir, 'pending');
+  const pendingPath = path.join(pendingDir, 'blocker.conf');
+  fs.mkdirSync(pendingDir, { recursive: true });
+  fs.writeFileSync(pendingPath, candidate, { mode: 0o600 });
+  const unlockPath = path.join(stateDir, 'edit-unlock-request');
+  writeUnlockRecord(unlockPath, {
+    started: Math.floor(Date.now() / 1000) - 13 * 3600,
+    op: 'commit-config',
+    target: 'blocker.conf',
+    extra: crypto.createHash('sha256').update(candidate).digest('hex'),
+  });
+  const f = writeExec(
+    path.join(sbox, 'edit-cc-rb.sh'),
+    bg
+      .buildBlockerEditScript(false)
+      .replace('[[ "$(id -u)" -eq 0 ]] || { echo "Run as root (sudo)." >&2; exit 1; }', '# bypass root')
+      .replaceAll('/etc/blocker-adulte/blocker.conf', confPath)
+      .replaceAll('/var/lib/blocker-adulte', stateDir)
+      .replaceAll('/run/blocker-adulte', runDir)
+  );
+  const env = { ...process.env, PATH: `${mockBin}:${process.env.PATH}` };
+  const r = spawnSync('bash', [f, 'commit-config'], { env, encoding: 'utf8' });
+  assert(r.status === 1, 'commit-config fails when service restart fails');
+  assert(
+    r.stderr.includes('previous configuration restored; pending candidate and cooling-off request kept for retry'),
+    'commit-config rollback reports that previous config and pending state are kept'
+  );
+  assert(fs.readFileSync(confPath, 'utf8') === origConf, 'commit-config rollback restored previous blocker.conf');
+  assert(fs.readFileSync(path.join(baseDir, 'blocker.conf'), 'utf8') === origConf, 'commit-config rollback refreshed baseline with previous config');
+  assert(
+    fs.readFileSync(path.join(baseDir, 'blocker.conf.sha256'), 'utf8').startsWith(
+      crypto.createHash('sha256').update(origConf).digest('hex')
+    ),
+    'commit-config rollback restored baseline SHA-256 for previous config'
+  );
+  assert(
+    fs.existsSync(pendingPath) && fs.readFileSync(pendingPath, 'utf8') === candidate,
+    'commit-config rollback keeps pending candidate for retry'
+  );
+  assert(fs.existsSync(unlockPath), 'commit-config rollback keeps cooling-off unlock request for retry');
+  assert(
+    fs.readFileSync(restartLog, 'utf8').split('\n').filter((l) => l.startsWith('restart ')).length >= 2,
+    'commit-config rollback retried service restart after restoring previous config'
+  );
+}
+
 // 4q. End-to-end sandboxed INSTALLER (ALL 6 OS families) + 4-phase UNINSTALL (debian & atomic)
 {
   const rewritePaths = (script, root) => {
@@ -2145,6 +2498,8 @@ echo '0.0.0.0'
       ['/etc/NetworkManager/dispatcher.d', path.join(root, 'etc/NetworkManager/dispatcher.d')],
       ['/etc/apparmor.d', path.join(root, 'etc/apparmor.d')],
       ['/etc/opensnitchd/rules', path.join(root, 'etc/opensnitchd/rules')],
+      ['/etc/sudoers.d', path.join(root, 'etc/sudoers.d')],
+      ['/etc/polkit-1/rules.d', path.join(root, 'etc/polkit-1/rules.d')],
       ['/etc/audit/rules.d', path.join(root, 'etc/audit/rules.d')],
       ['/etc/firefox/policies', path.join(root, 'etc/firefox/policies')],
       ['/etc/opt/chrome/policies', path.join(root, 'etc/opt/chrome/policies')],
@@ -2213,19 +2568,73 @@ echo '0.0.0.0'
       }) + '\n';
     fs.writeFileSync(path.join(root, 'etc/firefox/policies/policies.json'), origFirefoxPolicy);
     if (fam === 'arch') {
-      fs.writeFileSync(path.join(root, 'etc/mkinitcpio.conf'), 'HOOKS=(base udev autodetect modconf block filesystems keyboard fsck)\n');
+      fs.writeFileSync(
+        path.join(root, 'etc/mkinitcpio.conf'),
+        'HOOKS=(base udev autodetect modconf block filesystems keyboard fsck)\n# (default) HOOKS=(base udev)\n# commented HOOKS=(base)\n'
+      );
     }
     const nftPersist = fam === 'rhel' || fam === 'atomic' ? 'etc/sysconfig/nftables.conf' : 'etc/nftables.conf';
     fs.writeFileSync(path.join(root, nftPersist), '# user existing rule\nflush ruleset\n');
 
     const cmdLog = path.join(sbox, 'cmds.log');
-    for (const tool of ['apt-get', 'dnf', 'rpm-ostree', 'pacman', 'zypper', 'apk', 'useradd', 'userdel', 'groupdel', 'deluser', 'augenrules', 'restorecon', 'semanage', 'chcon', 'apparmor_parser', 'update-initramfs', 'dracut', 'mkinitcpio', 'chattr', 'logger', 'NetworkManager']) {
+    for (const tool of ['apt-get', 'dnf', 'rpm-ostree', 'pacman', 'zypper', 'apk', 'useradd', 'userdel', 'groupdel', 'deluser', 'augenrules', 'semanage', 'chcon', 'apparmor_parser', 'update-initramfs', 'dracut', 'mkinitcpio', 'chattr', 'logger', 'NetworkManager']) {
       writeExec(path.join(mockBin, tool), `#!/usr/bin/env bash\necho "${tool}: $*" >> "${cmdLog}"\nexit 0\n`);
     }
     writeExec(path.join(mockBin, 'dnsmasq'), `#!/usr/bin/env bash\necho "dnsmasq: $*" >> "${cmdLog}"\nexit 0\n`);
-    writeExec(path.join(mockBin, 'nft'), `#!/usr/bin/env bash\necho "nft: $*" >> "${cmdLog}"\nexit 0\n`);
+    writeExec(
+      path.join(mockBin, 'nft'),
+      `#!/usr/bin/env bash
+echo "nft: $*" >> "${cmdLog}"
+if [[ "$1" == "delete" ]]; then exit 1; fi
+exit 0
+`
+    );
     writeExec(path.join(mockBin, 'systemctl'), `#!/usr/bin/env bash\necho "systemctl: $*" >> "${cmdLog}"\nexit 0\n`);
+    writeExec(
+      path.join(mockBin, 'restorecon'),
+      `#!/usr/bin/env bash
+echo "restorecon: $*" >> "${cmdLog}"
+if [[ "$*" == *"systemd/system"* ]]; then
+  for u in blocker-resolver.service blocker-guard.service blocker-selfheal.timer blocker-list-update.timer blocker-policies.path; do
+    [[ -f "${root}/etc/systemd/system/$u" ]] || echo "restorecon-missing: $u" >> "${cmdLog}"
+  done
+fi
+exit 0
+`
+    );
     writeExec(path.join(mockBin, 'getent'), '#!/usr/bin/env bash\nexit 0\n');
+    if (fam === 'alpine') {
+      writeExec(
+        path.join(mockBin, 'getent'),
+        `#!/usr/bin/env bash
+if [[ "$1" == "passwd" && "$2" == "blocker-adulte" ]]; then
+  [[ -f "${root}/user-created" ]] && { echo "blocker-adulte:x:999:999::/nonexistent:/sbin/nologin"; exit 0; }
+  exit 2
+fi
+if [[ "$1" == "group" && "$2" == "blocker-adulte" ]]; then
+  [[ -f "${root}/group-created" ]] && { echo "blocker-adulte:x:999:"; exit 0; }
+  exit 2
+fi
+exit 0
+`
+      );
+      writeExec(
+        path.join(mockBin, 'addgroup'),
+        `#!/usr/bin/env bash
+echo "addgroup: $*" >> "${cmdLog}"
+touch "${root}/group-created"
+exit 0
+`
+      );
+      writeExec(
+        path.join(mockBin, 'adduser'),
+        `#!/usr/bin/env bash
+echo "adduser: $*" >> "${cmdLog}"
+touch "${root}/user-created"
+exit 0
+`
+      );
+    }
     writeExec(path.join(mockBin, 'dig'), '#!/usr/bin/env bash\necho "0.0.0.0"\n');
     writeExec(path.join(mockBin, 'curl'), '#!/usr/bin/env bash\nexit 22\n');
     writeExec(path.join(mockBin, 'timeout'), '#!/usr/bin/env bash\nexit 1\n');
@@ -2241,14 +2650,36 @@ echo '0.0.0.0'
     const instScript = rewritePaths(bg.buildSelfContainedInstaller(cfg, PERSONAL), root);
     const instPath = writeExec(path.join(sbox, 'install.sh'), instScript);
     const env = { ...process.env, PATH: `${mockBin}:${process.env.PATH}` };
+    // Alpine has no useradd: hide any host useradd so the adduser/addgroup fallback is exercised.
+    const runEnv =
+      fam === 'alpine'
+        ? {
+            ...env,
+            'BASH_FUNC_command%%':
+              '() { if [[ "$1" == "-v" && "$2" == "useradd" ]]; then return 1; fi; builtin command "$@"; }',
+          }
+        : env;
 
-    const rInst = spawnSync('bash', [instPath], { env, encoding: 'utf8' });
+    const rInst = spawnSync('bash', [instPath], { env: runEnv, encoding: 'utf8' });
     assert(rInst.status === 0, `e2e:${fam}: installer exits 0${rInst.stderr ? ` (${rInst.stderr.slice(0, 200).trim()})` : ''}`);
     const log = fs.existsSync(cmdLog) ? fs.readFileSync(cmdLog, 'utf8') : '';
     const isAtomic = fam === 'atomic';
     const libBase = isAtomic ? 'usr/local/lib/blocker-adulte' : 'usr/lib/blocker-adulte';
     const sbinBase = isAtomic ? 'usr/local/sbin' : 'usr/sbin';
 
+    assert(
+      log.includes('restorecon: -Rv') && !log.includes('restorecon-missing:'),
+      `e2e:${fam}: SELinux restorecon runs after all systemd units are written`
+    );
+    if (fam === 'alpine') {
+      assert(
+        log.includes('addgroup: -S blocker-adulte') &&
+          log.includes('adduser: ') &&
+          log.includes('-G blocker-adulte blocker-adulte') &&
+          !log.includes('useradd:'),
+        'e2e:alpine: user creation falls back to addgroup/adduser when useradd is absent'
+      );
+    }
     assert(fs.existsSync(path.join(root, 'etc/blocker-adulte/blocker.conf')), `e2e:${fam}: blocker.conf created`);
     assert(fs.existsSync(path.join(root, 'var/lib/blocker-adulte/baseline/blocker.conf.sha256')), `e2e:${fam}: baseline sha256 created`);
     assert(fs.existsSync(path.join(root, 'etc/nftables/blocker-adulte-boot.nft')), `e2e:${fam}: boot nft ruleset created`);
@@ -2291,7 +2722,12 @@ echo '0.0.0.0'
     assert(log.includes('nft: -c -f') && log.includes('blocker-adulte-boot.nft'), `e2e:${fam}: boot nft validated via nft -c -f`);
     if (fam === 'arch') {
       const mkConf = fs.readFileSync(path.join(root, 'etc/mkinitcpio.conf'), 'utf8');
-      assert(mkConf.includes('blocker-adulte'), `e2e:arch: blocker-adulte hook added to HOOKS`);
+      assert(
+        mkConf.includes('HOOKS=(base udev autodetect modconf block filesystems keyboard fsck blocker-adulte)') &&
+          mkConf.includes('# (default) HOOKS=(base udev)') &&
+          mkConf.includes('# commented HOOKS=(base)'),
+        `e2e:arch: blocker-adulte hook added only to active HOOKS (comments untouched)`
+      );
       assert(!fs.existsSync(path.join(root, 'etc/mkinitcpio.conf.avant-blocker-adulte')), `e2e:arch: no stale mkinitcpio backup created`);
       assert(log.includes('mkinitcpio: -P'), `e2e:arch: mkinitcpio -P executed`);
     }
@@ -2312,6 +2748,11 @@ echo '0.0.0.0'
         const mkNow = fs.readFileSync(path.join(root, 'etc/mkinitcpio.conf'), 'utf8');
         fs.writeFileSync(path.join(root, 'etc/mkinitcpio.conf'), mkNow.replace('blocker-adulte)', 'blocker-adulte btrfs)'));
       }
+      // Simulate lockdown drop-ins that phase 3 must remove
+      fs.mkdirSync(path.join(root, 'etc/sudoers.d'), { recursive: true });
+      fs.mkdirSync(path.join(root, 'etc/polkit-1/rules.d'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'etc/sudoers.d/zz-blocker-deny-alice'), 'alice ALL=(ALL:ALL) !ALL\n');
+      fs.writeFileSync(path.join(root, 'etc/polkit-1/rules.d/49-blocker-deny-alice.rules'), 'polkit.addRule(function(){});\n');
 
       for (const phase of ['1', '2', '3', '4']) {
         const rTok = spawnSync('bash', [uninstPath, phase], { env, encoding: 'utf8' });
@@ -2337,6 +2778,8 @@ echo '0.0.0.0'
         'etc/opensnitchd/rules/sz-deny-vpn-binaries.json',
         'etc/opensnitchd/rules/sz-deny-proxies.json',
         'etc/audit/rules.d/blocker-adulte.rules',
+        'etc/sudoers.d/zz-blocker-deny-alice',
+        'etc/polkit-1/rules.d/49-blocker-deny-alice.rules',
         'etc/systemd/system/blocker-resolver.service',
         'etc/chromium-browser/policies/managed/blocker-adulte.json',
         'var/lib/blocker-adulte',
@@ -2359,6 +2802,10 @@ echo '0.0.0.0'
           unLog.includes('systemctl: start nftables.service'),
         `e2e:${fam}: uninstall restored pre-install dnsmasq/nftables service state`
       );
+      assert(
+        unLog.includes('nft: delete table ip blocker_adulte_nat'),
+        `e2e:${fam}: uninstall tolerates nft delete failing on already-absent tables`
+      );
       if (fam === 'debian') {
         assert(!fs.existsSync(path.join(root, 'etc/initramfs-tools/hooks/blocker-adulte')), 'e2e:debian: uninstall removed initramfs hook');
         assert(!fs.existsSync(path.join(root, 'etc/initramfs-tools/scripts/init-bottom/blocker-adulte')), 'e2e:debian: uninstall removed init-bottom hook');
@@ -2371,6 +2818,8 @@ echo '0.0.0.0'
           mkAfter.startsWith('HOOKS=(') &&
             mkAfter.includes('btrfs') &&
             !mkAfter.includes('blocker-adulte') &&
+            mkAfter.includes('# (default) HOOKS=(base udev)') &&
+            mkAfter.includes('# commented HOOKS=(base)') &&
             !fs.existsSync(path.join(root, 'etc/mkinitcpio.conf.avant-blocker-adulte')),
           'e2e:arch: uninstall strips only blocker-adulte from HOOKS, preserves later user changes, no stale backup'
         );
@@ -2611,7 +3060,13 @@ awk 'BEGIN{for(i=1;i<=600;i++) print "0.0.0.0 ok" i ".example.com"}' > "$out"
         .replaceAll('/var/lib/blocker-adulte', stateDir)
         .replaceAll('/usr/lib/blocker-adulte/blocker-safesearch', path.join(mockBin, 'blocker-safesearch'))
     );
-    const envUpd = { ...process.env, PATH: `${mockBin}:${process.env.PATH}` };
+    const envUpd = {
+      ...process.env,
+      PATH: `${mockBin}:${process.env.PATH}`,
+      // Caller env overrides must be ignored; limits come only from blocker.conf.
+      BLOCKER_LIST_MAX_BYTES: '1000',
+      BLOCKER_LIST_TIMEOUT: '1',
+    };
     const rOneLost = spawnSync('bash', [fUpd], { env: envUpd, encoding: 'utf8' });
     const statusFile = path.join(stateDir, 'list-update-status');
     const status1 = fs.readFileSync(statusFile, 'utf8');
@@ -2642,8 +3097,8 @@ awk 'BEGIN{for(i=1;i<=600;i++) print "0.0.0.0 ok" i ".example.com"}' > "$out"
       'list-update restricts downloads to HTTPS'
     );
     assert(
-      argsLog.includes('--max-filesize 52428800'),
-      'list-update passes the default 50 MiB max download size to curl'
+      argsLog.includes('--max-filesize 52428800') && argsLog.includes('--max-time 60'),
+      'list-update uses config defaults for download limits and ignores conflicting caller env'
     );
 
     // Audit displays last success date and warns about the lost source
@@ -2693,7 +3148,7 @@ out=""; while [[ $# -gt 0 ]]; do case "$1" in -o) out="$2"; shift 2 ;; *) shift 
     // Oversized download is rejected even when curl returns 0
     fs.writeFileSync(
       path.join(sbox, 'blocker.conf'),
-      'BLOCKER_LIST_SOURCES="hosts|https://good.example/list.txt\nhosts|https://huge.example/list.txt"\n'
+      'BLOCKER_LIST_SOURCES="hosts|https://good.example/list.txt\nhosts|https://huge.example/list.txt"\nBLOCKER_LIST_MAX_BYTES="17000"\n'
     );
     writeExec(
       path.join(mockBin, 'curl'),
@@ -2709,9 +3164,10 @@ else
 fi
 `
     );
-    // Good feed is ~15.5 KB; huge feed adds padding to ~19.4 KB, over the 17,000-byte cap.
+    // Good feed is ~15.5 KB; huge feed adds padding to ~19.4 KB, over the config 17,000-byte cap.
+    // The conflicting caller env (99999999) must NOT relax the config limit.
     const rHuge = spawnSync('bash', [fUpd], {
-      env: { ...envUpd, BLOCKER_LIST_MAX_BYTES: '17000' },
+      env: { ...envUpd, BLOCKER_LIST_MAX_BYTES: '99999999' },
       encoding: 'utf8',
     });
     const status3 = fs.readFileSync(statusFile, 'utf8');
@@ -2833,7 +3289,15 @@ if [[ "$url" == *dm.txt ]]; then cp "${feedFile}" "$out"; else cp "${hostsFeed}"
     writeExec(path.join(vmBin, 'nft'), '#!/usr/bin/env bash\nexit 0\n');
     writeExec(path.join(vmBin, 'dnsmasq'), '#!/usr/bin/env bash\nexit 0\n');
     writeExec(path.join(vmBin, 'systemd-analyze'), '#!/usr/bin/env bash\nexit 0\n');
-    writeExec(path.join(vmBin, 'ss'), '#!/usr/bin/env bash\nexit 0\n');
+    writeExec(
+      path.join(vmBin, 'ss'),
+      `#!/usr/bin/env bash
+if [[ -n "\${MOCK_SS_53:-}" ]]; then
+  printf 'udp UNCONN 0 0 %s 0.0.0.0:*\\n' "\${MOCK_SS_53}"
+fi
+exit 0
+`
+    );
     const fakeSystemd = path.join(sboxVm, 'run-systemd');
     fs.mkdirSync(fakeSystemd, { recursive: true });
     const mockAudit = writeExec(path.join(vmBin, 'blocker-audit'), '#!/usr/bin/env bash\necho "audit ok"\nexit 0\n');
@@ -2849,7 +3313,22 @@ if [[ "$url" == *dm.txt ]]; then cp "${feedFile}" "$out"; else cp "${hostsFeed}"
     );
     assert(spawnSync('bash', ['-n', vmFile], { encoding: 'utf8' }).status === 0, 'vm-preflight-test.sh bash -n ok');
     const rPre = spawnSync('bash', [vmFile, '--pre'], { env: { ...process.env, PATH: `${vmBin}:${process.env.PATH}` }, encoding: 'utf8' });
-    assert(rPre.status === 0 && rPre.stdout.includes('Pre-install summary'), 'vm-preflight-test.sh --pre exits 0 with systemd');
+    assert(
+      rPre.status === 0 && rPre.stdout.includes('Pre-install summary') && rPre.stdout.includes('Port 53 appears free'),
+      'vm-preflight-test.sh --pre exits 0 with systemd and reports port 53 free'
+    );
+    for (const addr of ['0.0.0.0:53', '[::]:53']) {
+      const rPre53 = spawnSync('bash', [vmFile, '--pre'], {
+        env: { ...process.env, MOCK_SS_53: addr, PATH: `${vmBin}:${process.env.PATH}` },
+        encoding: 'utf8',
+      });
+      assert(
+        rPre53.status === 0 &&
+          rPre53.stdout.includes('Port 53 is already in use (any address)') &&
+          !rPre53.stdout.includes('Port 53 appears free'),
+        `vm-preflight-test.sh --pre detects port 53 on any address (${addr})`
+      );
+    }
     const rPost = spawnSync('bash', [vmFile, '--post'], { env: { ...process.env, PATH: `${vmBin}:${process.env.PATH}` }, encoding: 'utf8' });
     assert(rPost.status === 0 && rPost.stdout.includes('SubState=running'), 'vm-preflight-test.sh --post exits 0 on healthy VM');
     const rBadGuard = spawnSync('bash', [vmFile, '--post'], { env: { ...process.env, MOCK_GUARD_STATE: 'activating', PATH: `${vmBin}:${process.env.PATH}` }, encoding: 'utf8' });
@@ -3157,7 +3636,44 @@ exec /usr/bin/install "$@"
         manualDeb.includes('systemctl restart systemd-resolved'),
       'manual debian uninstall includes initramfs, nft persist, auditd, user and resolver cleanup'
     );
+    assert(
+      manualArch.includes('/etc/sudoers.d/zz-blocker-deny-*') &&
+        manualArch.includes('/etc/polkit-1/rules.d/49-blocker-deny-*.rules') &&
+        manualArch.includes('s/[[:space:]]+\\)/)') &&
+        manualArch.includes('nft delete table ip blocker_adulte_nat 2>/dev/null || true') &&
+        manualArch.includes('nft delete table inet blocker_adulte_tunnels 2>/dev/null || true'),
+      'manual uninstall cleans lockdown drop-ins, uses tolerant nft delete and fixed Arch hook stripping'
+    );
+    const manualAlp = gn.buildManualUninstallProcedure({ ...rp.DEFAULT_CONFIG, osFamily: 'alpine' }, 'en');
+    assert(
+      manualAlp.includes('No initramfs generator on Alpine') &&
+        !manualAlp.includes('update-initramfs') &&
+        !manualAlp.includes('dracut') &&
+        !manualAlp.includes('mkinitcpio') &&
+        manualAlp.includes('deluser --system blocker-adulte') &&
+        manualAlp.includes('/etc/sudoers.d/zz-blocker-deny-*'),
+      'manual alpine uninstall performs no dracut/initramfs rebuild and removes Alpine user + drop-ins'
+    );
     const unArch = bg.buildHardenedUninstallScript({ ...rp.DEFAULT_CONFIG, osFamily: 'atomic' });
+    const unDeb = bg.buildHardenedUninstallScript({ ...rp.DEFAULT_CONFIG, osFamily: 'debian' });
+    const unAlp = bg.buildHardenedUninstallScript({ ...rp.DEFAULT_CONFIG, osFamily: 'alpine' });
+    assert(
+      unDeb.includes('if ! update-initramfs -u; then') &&
+        unDeb.includes('[uninstall] ERROR: initramfs rebuild (update-initramfs -u) failed') &&
+        unDeb.includes('UNINSTALL_RC=1'),
+      'debian uninstall reports initramfs rebuild failure via UNINSTALL_RC'
+    );
+    assert(
+      unAlp.includes('# Alpine has no dracut/initramfs generator; nothing to rebuild.') &&
+        !unAlp.includes('update-initramfs -u') &&
+        unAlp.includes('deluser --system blocker-adulte'),
+      'alpine uninstall skips dracut/initramfs rebuild and uses adduser-compatible deluser'
+    );
+    assert(
+      !unDeb.includes('nft delete table ${t} 2>/dev/null\n') &&
+        unDeb.includes('nft delete table ${t} 2>/dev/null || true'),
+      'uninstall tolerates nft delete on already-absent tables'
+    );
     assert(
       unArch.includes('/etc/blocker-adulte/blocker.conf') &&
         unArch.includes('/var/lib/blocker-adulte/baseline/blocker.conf.sha256') &&
@@ -3342,6 +3858,50 @@ exec /usr/bin/rm "$@"
     );
     assert(fs.existsSync(immMarker), 'immutable rollback: original immutable flag restored on nested file');
   }
+
+  {
+    // Uninstall phase 4 must FAIL (non-zero + explicit [uninstall] ERROR) when
+    // the initramfs rebuild fails, while still tolerating absent nft tables.
+    const sbox = path.join(tmp, 'uninit-fail');
+    const root = path.join(sbox, 'root');
+    const mockBin = path.join(root, 'mock-bin');
+    const cmdLog = path.join(sbox, 'cmds.log');
+    fs.mkdirSync(mockBin, { recursive: true });
+    fs.mkdirSync(path.join(root, 'etc'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'run'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'var/lib'), { recursive: true });
+    for (const tool of ['systemctl', 'augenrules', 'userdel', 'groupdel', 'deluser', 'semanage', 'restorecon', 'chattr']) {
+      writeExec(path.join(mockBin, tool), `#!/usr/bin/env bash\necho "${tool}: $*" >> "${cmdLog}"\nexit 0\n`);
+    }
+    writeExec(path.join(mockBin, 'nft'), `#!/usr/bin/env bash\necho "nft: $*" >> "${cmdLog}"\nexit 1\n`);
+    writeExec(path.join(mockBin, 'update-initramfs'), `#!/usr/bin/env bash\necho "update-initramfs: $*" >> "${cmdLog}"\necho "simulated initramfs failure" >&2\nexit 1\n`);
+    const cfg = {
+      ...rp.applyStrictnessProfile(rp.DEFAULT_CONFIG, 'strict'),
+      osFamily: 'debian',
+      coolingOffHours: 0,
+      partnerPasswordHash: '',
+    };
+    const uf = writeExec(
+      path.join(sbox, 'uninst.sh'),
+      rewritePaths(bg.buildHardenedUninstallScript(cfg), root)
+    );
+    const env = { ...process.env, PATH: `${mockBin}:${process.env.PATH}` };
+    const rTok = spawnSync('bash', [uf, '4'], { env, encoding: 'utf8' });
+    const tm = rTok.stdout.match(/Phase 4 token: ([A-Z2-9]{6})/);
+    assert(rTok.status === 0 && Boolean(tm), 'uninstall phase 4 initramfs-fail: token issued');
+    const rDo = spawnSync('bash', [uf, '4', tm[1]], { env, encoding: 'utf8' });
+    assert(
+      rDo.status === 1 &&
+        rDo.stderr.includes('[uninstall] ERROR: initramfs rebuild (update-initramfs -u) failed') &&
+        rDo.stderr.includes('Phase 4 finished with errors'),
+      'uninstall phase 4 exits 1 and surfaces initramfs rebuild failure (never masked)'
+    );
+    const ulog = fs.readFileSync(cmdLog, 'utf8');
+    assert(
+      ulog.includes('update-initramfs: -u') && ulog.includes('nft: delete table ip blocker_adulte_nat'),
+      'uninstall phase 4 ran initramfs rebuild and attempted tolerant nft table deletes'
+    );
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -3398,6 +3958,36 @@ section('5. Evaluator & validator unit tests');
   );
   const ytSub = ev.evaluateDomainQuery('studio.youtube.com', rp.DEFAULT_CONFIG, PERSONAL, rp.INITIAL_UNINSTALL_STATE);
   assert(ytSub.status === 'safesearch', 'evaluateDomainQuery matches SafeSearch subdomains like dnsmasq');
+  for (const d of ['mail.google.com', 'drive.google.com', 'google.com']) {
+    assert(
+      ev.evaluateDomainQuery(d, rp.DEFAULT_CONFIG, PERSONAL, rp.INITIAL_UNINSTALL_STATE).status === 'allowed',
+      `evaluateDomainQuery leaves ${d} reachable (Google apex/subdomains never hijacked)`
+    );
+  }
+  for (const d of ['www.google.com', 'www.google.cm']) {
+    assert(
+      ev.evaluateDomainQuery(d, rp.DEFAULT_CONFIG, PERSONAL, rp.INITIAL_UNINSTALL_STATE).status === 'safesearch',
+      `evaluateDomainQuery enforces SafeSearch on ${d}`
+    );
+  }
+  const googleSsEntry = rp.SAFESEARCH_ENTRIES.find((e) => e.engine === 'Google');
+  assert(
+    Boolean(googleSsEntry) && googleSsEntry.domains.every((d) => d.startsWith('www.google.')),
+    'SAFESEARCH_ENTRIES Google only covers www.google.* (never apex google.com/google.<tld>)'
+  );
+  const stRhel = ev.evaluateComponents({ ...rp.DEFAULT_CONFIG, osFamily: 'rhel' }, PERSONAL, rp.INITIAL_UNINSTALL_STATE);
+  const stAtomic8 = ev.evaluateComponents({ ...rp.DEFAULT_CONFIG, osFamily: 'atomic' }, PERSONAL, rp.INITIAL_UNINSTALL_STATE);
+  const stDebian8 = ev.evaluateComponents({ ...rp.DEFAULT_CONFIG, osFamily: 'debian' }, PERSONAL, rp.INITIAL_UNINSTALL_STATE);
+  assert(
+    stRhel.components.find((c) => c.id === '8').summaryFr.includes('35 watches configurés') &&
+      stAtomic8.components.find((c) => c.id === '8').summaryFr.includes('35 watches configurés') &&
+      stDebian8.components.find((c) => c.id === '8').summaryFr.includes('34 watches configurés'),
+    'evaluator auditd component reports 35 watches for rhel/atomic and 34 otherwise'
+  );
+  assert(
+    st.components.find((c) => c.id === '6').summaryFr.includes('garde non vérifiée en direct'),
+    'evaluator component 6 does not claim the guard is live-verified'
+  );
   const stCustomOnly = ev.evaluateComponents(
     { ...rp.DEFAULT_CONFIG, enabledSourceIds: [], customListUrls: ['https://example.org/list.txt'] },
     PERSONAL,
@@ -3470,6 +4060,29 @@ section('5. Evaluator & validator unit tests');
       !archInst.includes('cp -a /etc/mkinitcpio.conf /etc/mkinitcpio.conf.avant-blocker-adulte'),
     'arch installer edits mkinitcpio.conf with staged backup (no persistent backup file) and uses run_latehook'
   );
+  // Execute the installer's actual mkinitcpio sed expression on a realistic file
+  {
+    const sedLine = archInst.split('\n').find((l) => l.includes('sed -i -E') && l.includes('blocker-adulte'));
+    const sedExpr = sedLine ? sedLine.match(/sed -i -E '([^']+)'/)?.[1] : '';
+    assert(
+      Boolean(sedExpr) && sedExpr === 's/^(HOOKS=\\([^)]*)\\)/\\1 blocker-adulte)/',
+      'arch installer mkinitcpio sed regex is well-formed and anchored to active HOOKS='
+    );
+    if (sedExpr) {
+      const mkFile = path.join(tmp, 'mkinitcpio-conf-test.conf');
+      fs.writeFileSync(
+        mkFile,
+        'HOOKS=(base udev autodetect)\n# (default) HOOKS=(base udev)\n# HOOKS=(old)\n'
+      );
+      const rSed = spawnSync('sed', ['-i', '-E', sedExpr, mkFile], { encoding: 'utf8' });
+      assert(
+        rSed.status === 0 &&
+          fs.readFileSync(mkFile, 'utf8') ===
+            'HOOKS=(base udev autodetect blocker-adulte)\n# (default) HOOKS=(base udev)\n# HOOKS=(old)\n',
+        'arch installer mkinitcpio sed appends blocker-adulte only to the active HOOKS line'
+      );
+    }
+  }
   assert(
     debInst.includes('if command -v update-initramfs >/dev/null 2>&1; then TX_INITRAMFS_TOUCHED=1; fi'),
     'debian installer marks initramfs touched only when update-initramfs is available'

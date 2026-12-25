@@ -252,6 +252,29 @@ check_virtual_dns() {
     cleanup_virtual_dns
 }
 
+# SafeSearch must hijack only www.google.* while leaving Gmail/Drive/apex on
+# the normal filtering upstream (no address=/google.com/ wildcard regression).
+check_safesearch() {
+    local tag="$1"
+    local d ans
+    for d in www.google.com www.google.cm; do
+        ans="$(dig +short +time=2 +tries=1 @127.0.0.1 "${d}" A 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
+        if [[ "${ans}" == "216.239.38.120" ]]; then
+            pass "${tag}: SafeSearch redirects ${d} to 216.239.38.120"
+        else
+            fail "${tag}: SafeSearch NOT applied to ${d} (got ${ans:-empty})"
+        fi
+    done
+    for d in mail.google.com drive.google.com google.com; do
+        ans="$(dig +short +time=2 +tries=1 @127.0.0.1 "${d}" A 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
+        if [[ -n "${ans}" && "${ans}" != "216.239.38.120" ]]; then
+            pass "${tag}: ${d} is not hijacked by SafeSearch (${ans})"
+        else
+            fail "${tag}: ${d} was wrongly hijacked or unresolved (got ${ans:-empty})"
+        fi
+    done
+}
+
 # Section 5: while blocker-list-update holds list-update-in-progress, guard must
 # not restart dnsmasq even if it is unresponsive (simulating slow list loading).
 # A stale lock (>15 min, crashed updater) must still allow repair.
@@ -717,6 +740,9 @@ for prof in "${PROFILES[@]}"; do
         cat "${LOG_DIR}/${FAMILY}-${prof}-audit.log" >&2
         fail "${tag}: blocker-audit reported failures"
     fi
+
+    # 4. SafeSearch redirects www.google.* without blocking Gmail/Drive/apex
+    check_safesearch "${tag}"
 
     # 4a. Forwarded DNS from container/VM virtual bridge is hijacked in prerouting (4.7)
     check_virtual_dns "${tag}"

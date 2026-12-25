@@ -218,6 +218,153 @@ valid_domain() {
     [[ "$1" =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*\.(xn--[a-zA-Z0-9-]+|[a-zA-Z]{2,})$ ]]
 }
 
+# Validate only the BLOCKER_* keys actually present in a candidate config,
+# inside a clean bash process (no inherited environment overrides).
+validate_config_semantics() {
+    local candidate="$1"
+    env -i PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+        bash --noprofile --norc -s -- "${candidate}" <<'__SZ_CFG_VALIDATOR__'
+set -u
+candidate="$1"
+cfg_fail() {
+    echo "ERROR: invalid config: $*" >&2
+    exit 1
+}
+# shellcheck disable=SC1090
+if ! source "${candidate}"; then
+    cfg_fail "unable to load candidate"
+fi
+
+is_ipv4() {
+    local ip="$1" o
+    [[ "${ip}" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
+    for o in "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}"; do
+        [[ "${#o}" -gt 1 && "${o}" == 0* ]] && return 1
+        (( 10#${o} <= 255 )) || return 1
+    done
+    return 0
+}
+
+is_ipv6() {
+    local ip="$1" left right g
+    local -a lg=() rg=()
+    [[ "${ip}" == *:* ]] || return 1
+    [[ "${ip}" =~ ^[0-9a-fA-F:]+$ ]] || return 1
+    [[ "${ip}" == *:::* ]] && return 1
+    [[ "${ip}" == :* && "${ip}" != ::* ]] && return 1
+    [[ "${ip}" == *: && "${ip}" != *:: ]] && return 1
+    if [[ "${ip}" == *::* ]]; then
+        left="${ip%%::*}"
+        right="${ip#*::}"
+        [[ "${right}" == *::* ]] && return 1
+        [[ -n "${left}" ]] && IFS=: read -r -a lg <<< "${left}"
+        [[ -n "${right}" ]] && IFS=: read -r -a rg <<< "${right}"
+        (( ${#lg[@]} + ${#rg[@]} < 8 )) || return 1
+    else
+        IFS=: read -r -a lg <<< "${ip}"
+        (( ${#lg[@]} == 8 )) || return 1
+    fi
+    for g in "${lg[@]}" "${rg[@]}"; do
+        [[ "${g}" =~ ^[0-9a-fA-F]{1,4}$ ]] || return 1
+    done
+    return 0
+}
+
+is_ip_address() {
+    if [[ "$1" == *:* ]]; then is_ipv6 "$1"; else is_ipv4 "$1"; fi
+}
+
+is_uint_ge() {
+    local val="$1" min="$2" trimmed
+    [[ "${val}" =~ ^[0-9]+$ ]] || return 1
+    trimmed="${val#"${val%%[!0]*}"}"
+    trimmed="${trimmed:-0}"
+    if (( ${#trimmed} < ${#min} )); then return 1; fi
+    if (( ${#trimmed} > ${#min} )); then return 0; fi
+    [[ ! "${trimmed}" < "${min}" ]]
+}
+
+for key in \
+    BLOCKER_ATOMIC_OS BLOCKER_MKINITCPIO_HOOK BLOCKER_SAFESEARCH \
+    BLOCKER_BLOCK_NO_SAFESEARCH_ENGINES BLOCKER_BLOCK_TUNNELS \
+    BLOCKER_BLOCK_WEBRTC BLOCKER_BLOCK_PROXY_PORTS BLOCKER_BLOCK_GRE_ESP \
+    BLOCKER_BLOCK_TAILSCALE_PORT BLOCKER_BLOCK_IPV6_DNS_STRICT \
+    BLOCKER_BLOCK_ECH_SVCB BLOCKER_BLOCK_QUIC_GLOBAL BLOCKER_DISABLE_DEVTOOLS; do
+    if [[ -v "${key}" ]]; then
+        case "${!key}" in
+            oui|non) ;;
+            *) cfg_fail "${key} must be 'oui' or 'non' (got '${!key}')" ;;
+        esac
+    fi
+done
+
+if [[ -v BLOCKER_PROFILE ]]; then
+    case "${BLOCKER_PROFILE}" in
+        standard|strict|maximum) ;;
+        *) cfg_fail "BLOCKER_PROFILE must be standard, strict or maximum" ;;
+    esac
+fi
+if [[ -v BLOCKER_LOCK_HOSTS ]]; then
+    case "${BLOCKER_LOCK_HOSTS}" in
+        auto|oui|non) ;;
+        *) cfg_fail "BLOCKER_LOCK_HOSTS must be auto, oui or non" ;;
+    esac
+fi
+if [[ -v BLOCKER_UPSTREAM_1 ]]; then
+    [[ -n "${BLOCKER_UPSTREAM_1}" ]] && is_ip_address "${BLOCKER_UPSTREAM_1}" || \
+        cfg_fail "BLOCKER_UPSTREAM_1 must be a valid IPv4 or IPv6 address"
+fi
+if [[ -v BLOCKER_UPSTREAM_2 ]]; then
+    if [[ -n "${BLOCKER_UPSTREAM_2}" ]] && ! is_ip_address "${BLOCKER_UPSTREAM_2}"; then
+        cfg_fail "BLOCKER_UPSTREAM_2 must be empty or a valid IPv4 or IPv6 address"
+    fi
+fi
+if [[ -v BLOCKER_GUARD_INTERVAL ]] && ! is_uint_ge "${BLOCKER_GUARD_INTERVAL}" 5; then
+    cfg_fail "BLOCKER_GUARD_INTERVAL must be an integer >= 5"
+fi
+if [[ -v BLOCKER_COOLING_OFF_HOURS ]]; then
+    [[ "${BLOCKER_COOLING_OFF_HOURS}" =~ ^[0-9]+$ ]] || \
+        cfg_fail "BLOCKER_COOLING_OFF_HOURS must be numeric"
+fi
+for key in BLOCKER_PARTNER_HASH BLOCKER_PARTNER_SHA256; do
+    if [[ -v "${key}" ]]; then
+        val="${!key}"
+        if [[ -n "${val}" ]]; then
+            if [[ ! "${val}" =~ ^pbkdf2-sha256:([0-9]+):([0-9a-f]{32}):([0-9a-f]{64})$ ]]; then
+                cfg_fail "${key} must be empty or pbkdf2-sha256:<iter>:<32hex>:<64hex>"
+            fi
+            iter="${BASH_REMATCH[1]}"
+            if [[ ! "${iter}" =~ ^[1-9][0-9]{5,6}$ ]] || (( 10#${iter} < 100000 || 10#${iter} > 5000000 )); then
+                cfg_fail "${key} iteration count must be between 100000 and 5000000"
+            fi
+        fi
+    fi
+done
+if [[ -v BLOCKER_LIST_SOURCES ]]; then
+    while IFS= read -r line; do
+        line="${line%$'\r'}"
+        [[ -z "${line}" ]] && continue
+        if [[ ! "${line}" =~ ^(hosts|adblock|domainswild2|dnsmasq|auto)\|https://[^[:space:]]+$ ]]; then
+            cfg_fail "BLOCKER_LIST_SOURCES lines must be fmt|https://... (got '${line}')"
+        fi
+    done <<< "${BLOCKER_LIST_SOURCES}"
+fi
+if [[ -v BLOCKER_BROWSERS ]]; then
+    val="${BLOCKER_BROWSERS}"
+    if [[ -n "${val}" && ! "${val}" =~ ^(firefox|chrome|chromium|brave|edge)(,(firefox|chrome|chromium|brave|edge))*$ ]]; then
+        cfg_fail "BLOCKER_BROWSERS must be a comma-separated subset of firefox,chrome,chromium,brave,edge"
+    fi
+fi
+if [[ -v BLOCKER_LIST_MAX_BYTES ]] && ! is_uint_ge "${BLOCKER_LIST_MAX_BYTES}" 1024; then
+    cfg_fail "BLOCKER_LIST_MAX_BYTES must be an integer >= 1024"
+fi
+if [[ -v BLOCKER_LIST_TIMEOUT ]] && ! is_uint_ge "${BLOCKER_LIST_TIMEOUT}" 5; then
+    cfg_fail "BLOCKER_LIST_TIMEOUT must be an integer >= 5"
+fi
+exit 0
+__SZ_CFG_VALIDATOR__
+}
+
 cmd="${1:-}"
 arg="${2:-}"
 case "${cmd}" in
@@ -280,6 +427,10 @@ case "${cmd}" in
                 echo "ERROR: candidate config '${candidate}' has invalid shell syntax. Nothing staged." >&2
                 exit 1
             fi
+            if ! validate_config_semantics "${candidate}"; then
+                echo "ERROR: candidate config '${candidate}' failed semantic validation. Nothing staged." >&2
+                exit 1
+            fi
             install -d -m 0700 "${PENDING_DIR}"
             tmp_pending="${PENDING_CONF}.tmp.$$"
             install -m 0600 "${candidate}" "${tmp_pending}"
@@ -294,13 +445,19 @@ case "${cmd}" in
             echo "ERROR: pending configuration has invalid shell syntax. Baseline unchanged." >&2
             exit 1
         fi
+        if ! validate_config_semantics "${PENDING_CONF}"; then
+            echo "ERROR: pending configuration failed semantic validation. Baseline unchanged." >&2
+            exit 1
+        fi
         pending_hash="$(sha256sum "${PENDING_CONF}" | awk '{print $1}')"
         require_locks "commit-config" "blocker.conf" "${pending_hash}"
         install -d -m 0755 "${STATEDIR}" "$(dirname "${AUTH_FLAG}")"
         touch "${AUTH_FLAG}"
         backup_conf="$(mktemp)"
+        has_backup=0
         if [[ -f "${CONF}" ]]; then
             cp -a "${CONF}" "${backup_conf}"
+            has_backup=1
         else
             rm -f "${backup_conf}" 2>/dev/null || true
         fi
@@ -314,22 +471,46 @@ case "${cmd}" in
         fi
         chown root:root "${CONF}" 2>/dev/null || true
         if ! refresh_all_baseline; then
-            if [[ -s "${backup_conf}" ]]; then
+            if [[ "${has_backup}" -eq 1 ]]; then
                 install -m 0600 "${backup_conf}" "${CONF}" 2>/dev/null || true
                 refresh_all_baseline >/dev/null 2>&1 || true
+            fi
+            if [[ "${BLOCKER_ATOMIC_OS:-non}" != "oui" ]] && command -v chattr >/dev/null 2>&1 && [[ -e "${CONF}" ]]; then
+                chattr +i "${CONF}" 2>/dev/null || true
             fi
             rm -f "${backup_conf}" "${AUTH_FLAG}"
             echo "ERROR: failed to refresh baseline; previous configuration restored." >&2
             exit 1
         fi
-        rm -f "${backup_conf}" "${UNLOCK_FILE}" "${PENDING_CONF}" "${AUTH_FLAG}"
-        rmdir "${PENDING_DIR}" 2>/dev/null || true
         if [[ "${BLOCKER_ATOMIC_OS:-non}" != "oui" ]] && command -v chattr >/dev/null 2>&1 && [[ -e "${CONF}" ]]; then
             chattr +i "${CONF}" 2>/dev/null || true
         fi
         if ! systemctl restart blocker-resolver.service blocker-guard.service 2>/dev/null; then
-            echo "WARN: service restart failed after commit-config; restart manually." >&2
+            echo "ERROR: service restart failed after commit-config; rolling back previous configuration." >&2
+            if command -v chattr >/dev/null 2>&1 && [[ -e "${CONF}" ]]; then
+                chattr -i "${CONF}" 2>/dev/null || true
+            fi
+            if [[ "${has_backup}" -eq 1 ]]; then
+                if ! install -m 0600 "${backup_conf}" "${CONF}"; then
+                    echo "ERROR: failed to restore previous blocker.conf during rollback." >&2
+                fi
+            else
+                rm -f "${CONF}" 2>/dev/null || true
+            fi
+            chown root:root "${CONF}" 2>/dev/null || true
+            if ! refresh_all_baseline; then
+                echo "ERROR: failed to restore baseline during rollback." >&2
+            fi
+            if [[ "${BLOCKER_ATOMIC_OS:-non}" != "oui" ]] && command -v chattr >/dev/null 2>&1 && [[ -e "${CONF}" ]]; then
+                chattr +i "${CONF}" 2>/dev/null || true
+            fi
+            systemctl restart blocker-resolver.service blocker-guard.service 2>/dev/null || true
+            rm -f "${backup_conf}" 2>/dev/null || true
+            echo "ERROR: previous configuration restored; pending candidate and cooling-off request kept for retry." >&2
+            exit 1
         fi
+        rm -f "${backup_conf}" "${UNLOCK_FILE}" "${PENDING_CONF}" "${AUTH_FLAG}"
+        rmdir "${PENDING_DIR}" 2>/dev/null || true
         echo "OK: pending blocker.conf validated and applied as new baseline; services restarted."
         ;;
     *)

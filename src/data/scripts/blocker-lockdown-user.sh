@@ -55,9 +55,10 @@ if [[ -z "${PRIV_GROUP}" ]]; then
     exit 1
 fi
 
-# Verify admin account is not locked
-if grep -qx 'L' <<< "$(passwd -S "${ADMIN_USER}" 2>/dev/null | awk '{print $2}')"; then
-    echo "ERROR: '${ADMIN_USER}' password is locked. Unlock it first." >&2
+# Verify admin account has a usable password (reject L, NP, LK and unknown states)
+ADMIN_PW_STATE="$(passwd -S "${ADMIN_USER}" 2>/dev/null | awk '{print $2}' || true)"
+if [[ "${ADMIN_PW_STATE}" != "P" ]]; then
+    echo "ERROR: '${ADMIN_USER}' has no usable password (status '${ADMIN_PW_STATE:-unknown}'; expected P). Set/unlock it first." >&2
     exit 1
 fi
 

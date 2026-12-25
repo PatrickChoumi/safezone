@@ -40,10 +40,10 @@ if [[ "${MODE}" == "--pre" ]]; then
             warn "Tool not installed yet: ${tool} (installer will install or layer it)"
         fi
     done
-    if command -v ss >/dev/null 2>&1 && grep -q '127\.0\.0\.1:53 ' <<< "$(ss -lntu 2>/dev/null || true)"; then
-        warn "Port 127.0.0.1:53 is already in use — stop conflicting resolver before install"
+    if command -v ss >/dev/null 2>&1 && ss -lntu 2>/dev/null | grep -qE ':53[[:space:]]'; then
+        warn "Port 53 is already in use (any address) — stop conflicting resolver before install"
     else
-        ok "Port 127.0.0.1:53 appears free"
+        ok "Port 53 appears free"
     fi
     if command -v rpm-ostree >/dev/null 2>&1; then
         ok "Atomic rpm-ostree host detected (remember: reboot once after layering packages)"

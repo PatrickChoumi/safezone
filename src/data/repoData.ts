@@ -454,10 +454,12 @@ export const SAFESEARCH_ENTRIES: SafeSearchEntry[] = [
     engine: 'Google',
     strictHost: 'forcesafesearch.google.com',
     sampleIpv4: '216.239.38.120',
+    // Never include the google.com apex (or google.<tld>): dnsmasq address=/domain/
+    // matches every subdomain, so the apex would hijack Gmail, Drive, Docs, etc.
+    // Only www.google.* is redirected; apex google.com redirects to www/country by Google.
     domains: [
-      'google.com',
       'www.google.com',
-      ...GOOGLE_SAFESEARCH_TLDS.flatMap((tld) => [`www.google.${tld}`, `google.${tld}`]),
+      ...GOOGLE_SAFESEARCH_TLDS.map((tld) => `www.google.${tld}`),
     ],
   },
   {
@@ -628,7 +630,7 @@ export const OS_PROFILES: Record<OsFamily, OsProfile> = {
     pkgHook: 'systemd path unit (blocker-policies.path)',
     nftPersistFile: '/etc/nftables.conf',
     purgeCommand: 'apk del blocker-adulte',
-    userdelCommand: 'deluser --system blocker-adulte',
+    userdelCommand: 'deluser --system blocker-adulte 2>/dev/null || deluser blocker-adulte 2>/dev/null || true; delgroup blocker-adulte 2>/dev/null || true',
     testedStatusFr: 'Scripts couverts par les tests sandbox (verify_all.mjs)',
     testedStatusEn: 'Scripts covered by sandbox tests (verify_all.mjs)',
     packages: [

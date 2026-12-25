@@ -89,10 +89,15 @@ export function buildLockdownUserScript(isAtomic = false): string {
   ]);
 }
 
-export function buildAuditScript(isAtomic = false): string {
+export function buildAuditScript(
+  isAtomic = false,
+  osFamily: BlockerConfig['osFamily'] = isAtomic ? 'atomic' : 'debian'
+): string {
   const { sbinDir } = getPaths(isAtomic);
+  const auditWatchCount = osFamily === 'rhel' || osFamily === 'atomic' ? 35 : 34;
   return renderScript("blocker-audit.sh", [
     sbinDir,
+    auditWatchCount,
   ]);
 }
 
@@ -130,7 +135,12 @@ export function buildHardenedUninstallScript(config: BlockerConfig): string {
         fi`
       : isAtomic
       ? '# On atomic OS, leave initramfs rebuild manual (rpm-ostree initramfs --disable if enabled)'
-      : `${profile.initramfsRebuild} 2>/dev/null || true`;
+      : config.osFamily === 'alpine'
+      ? '# Alpine has no dracut/initramfs generator; nothing to rebuild.'
+      : `if ! ${profile.initramfsRebuild}; then
+            echo "[uninstall] ERROR: initramfs rebuild (${profile.initramfsRebuild}) failed" >&2
+            UNINSTALL_RC=1
+        fi`;
   return renderScript("blocker-uninstall.sh", [
     sbinDir,
     config.coolingOffHours,
@@ -239,7 +249,7 @@ ${config.mkinitcpioHook ? `if [[ -f /etc/mkinitcpio.conf ]]; then
     MKINITCPIO_CHANGED=0
     if ! grep -qE '^HOOKS=.*\\bblocker-adulte\\b' /etc/mkinitcpio.conf; then
         cp -a /etc/mkinitcpio.conf "\${TX_STAGE}/mkinitcpio.conf.orig"
-        sed -i -E 's/^(HOOKS=\\(.*)\\)/\\1 blocker-adulte)/' /etc/mkinitcpio.conf
+        sed -i -E 's/^(HOOKS=\\([^)]*)\\)/\\1 blocker-adulte)/' /etc/mkinitcpio.conf
         MKINITCPIO_CHANGED=1
     fi
     if command -v mkinitcpio >/dev/null 2>&1; then
@@ -385,7 +395,7 @@ __SZ_EOF__`
     buildGuardScript(isAtomic),
     buildSelfHealScript(isAtomic),
     buildApplyPoliciesScript(isAtomic),
-    buildAuditScript(isAtomic),
+    buildAuditScript(isAtomic, config.osFamily),
     buildBlockerEditScript(isAtomic),
     buildHardenedUninstallScript(config),
     buildLockdownUserScript(isAtomic),

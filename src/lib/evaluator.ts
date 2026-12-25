@@ -126,7 +126,7 @@ export function runLiveProbes(
     ...(config.blockNoSafeSearchEngines ? ['yandex.com', 'search.brave.com'] : []),
   ];
   const safesearchTargets = ['www.google.com', 'www.youtube.com', 'www2.bing.com', 'duckduckgo.com'];
-  const legitTargets = ['mail.google.com', 'wikipedia.org', 'github.com'];
+  const legitTargets = ['mail.google.com', 'drive.google.com', 'wikipedia.org', 'github.com'];
 
   const results: ProbeResult[] = [];
 
@@ -672,8 +672,8 @@ export function evaluateComponents(
     labelFr: '6. Surveillance croisée',
     labelEn: '6. Cross-monitoring',
     state: resolverRunning ? 'ok' : 'down',
-    summaryFr: resolverRunning ? 'les deux services tournent' : 'arrêtés',
-    summaryEn: resolverRunning ? 'both services running' : 'stopped',
+    summaryFr: resolverRunning ? 'résolveur actif — garde non vérifiée en direct' : 'arrêtés',
+    summaryEn: resolverRunning ? 'resolver running — guard not live-checked' : 'stopped',
     detailFr: `blocker-guard ↔ blocker-resolver (${config.guardInterval}s / WatchdogSec=${Math.max(60, config.guardInterval * 3)}s)`,
     detailEn: `blocker-guard ↔ blocker-resolver (${config.guardInterval}s / WatchdogSec=${Math.max(60, config.guardInterval * 3)}s)`,
     recoveredBy: 'each other, 7',
@@ -695,7 +695,7 @@ export function evaluateComponents(
     recoveredBy: 'systemd',
   });
 
-  const auditWatchCount = profile.family === 'rhel' || profile.family === 'atomic' ? 34 : 33;
+  const auditWatchCount = profile.family === 'rhel' || profile.family === 'atomic' ? 35 : 34;
   components.push({
     id: '8',
     labelFr: '8. Journalisation auditd',

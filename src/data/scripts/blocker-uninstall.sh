@@ -264,6 +264,7 @@ case "${phase}" in
         done
         rm -rf @@SZ_4@@ @@SZ_5@@ @@SZ_MANAGED_TOP_LEVEL_PATHS@@
         rm -f @@SZ_MANAGED_OPENSNITCH_FILES@@
+        rm -f /etc/sudoers.d/zz-blocker-deny-* /etc/polkit-1/rules.d/49-blocker-deny-*.rules
         rm -f /etc/systemd/system/blocker-*.service /etc/systemd/system/blocker-*.timer /etc/systemd/system/blocker-*.path
         rm -f /etc/systemd/system/*.target.wants/blocker-*
         for aa_profile in /etc/apparmor.d/usr.sbin.dnsmasq /etc/apparmor.d/usr.bin.dnsmasq; do

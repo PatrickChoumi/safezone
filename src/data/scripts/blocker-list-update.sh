@@ -10,11 +10,6 @@ STATUS_FILE="${STATEDIR}/list-update-status"
 LOCKFILE="${STATEDIR}/list-update-in-progress"
 WORK="$(mktemp -d)"
 TMP_TARGET=""
-# Section 5: bound each feed download and expose configurable overrides.
-MAX_BYTES="${BLOCKER_LIST_MAX_BYTES:-52428800}"
-[[ "${MAX_BYTES}" =~ ^[0-9]+$ && "${MAX_BYTES}" -ge 1024 ]] || MAX_BYTES=52428800
-FETCH_TIMEOUT="${BLOCKER_LIST_TIMEOUT:-60}"
-[[ "${FETCH_TIMEOUT}" =~ ^[0-9]+$ && "${FETCH_TIMEOUT}" -ge 5 ]] || FETCH_TIMEOUT=60
 SOURCE_TOTAL=0
 SOURCE_FAILED=0
 FAILED_URLS=""
@@ -36,8 +31,15 @@ label_blocklist() {
     fi
 }
 
+# Download limits come only from the protected config, never caller env.
+unset BLOCKER_LIST_MAX_BYTES BLOCKER_LIST_TIMEOUT
 # shellcheck source=/dev/null
 [[ -r "${CONF}" ]] && source "${CONF}"
+# Section 5: bound each feed download using config values when present.
+MAX_BYTES="${BLOCKER_LIST_MAX_BYTES:-52428800}"
+[[ "${MAX_BYTES}" =~ ^[0-9]+$ && "${MAX_BYTES}" -ge 1024 ]] || MAX_BYTES=52428800
+FETCH_TIMEOUT="${BLOCKER_LIST_TIMEOUT:-60}"
+[[ "${FETCH_TIMEOUT}" =~ ^[0-9]+$ && "${FETCH_TIMEOUT}" -ge 5 ]] || FETCH_TIMEOUT=60
 install -d -m 0755 "${DEST}"
 
 PREV_LAST_SUCCESS=""
@@ -103,9 +105,9 @@ convert_to_dnsmasq() {
                         d=$i
                         sub(/\r$/, "", d)
                         if (d ~ /^#/) break
+                        d = tolower(d)
                         if (d == "localhost" || d == "localhost.localdomain" || d == "broadcasthost" || d ~ /^0\.0\.0\.0/ || d ~ /^127\./) continue
-                        if (d ~ /^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\.(xn--[a-zA-Z0-9-]+|[a-zA-Z][a-zA-Z]+)$/) {
-                            d = tolower(d)
+                        if (d ~ /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\.(xn--[a-z0-9-]+|[a-z][a-z]+)$/) {
                             if (!index(d, "..") && d !~ /-\./ && d !~ /\.-/) {
                                 print "address=/" d "/#"
                             }

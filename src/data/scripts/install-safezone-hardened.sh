@@ -393,7 +393,12 @@ NOLOGIN_BIN="$(command -v nologin || echo /usr/sbin/nologin)"
 
 echo "[2/8] Creating blocker-adulte system user and persistent directories..."
 if ! getent passwd blocker-adulte >/dev/null 2>&1; then
-    useradd --system --user-group --no-create-home --home-dir /nonexistent --shell "${NOLOGIN_BIN}" blocker-adulte
+    if command -v useradd >/dev/null 2>&1; then
+        useradd --system --user-group --no-create-home --home-dir /nonexistent --shell "${NOLOGIN_BIN}" blocker-adulte
+    else
+        getent group blocker-adulte >/dev/null 2>&1 || addgroup -S blocker-adulte
+        adduser -S -D -H -h /nonexistent -s "${NOLOGIN_BIN}" -G blocker-adulte blocker-adulte
+    fi
     TX_CREATED_USER=1
 fi
 install -d -m 0755 /etc/blocker-adulte @@SZ_2@@ @@SZ_9@@/policies @@SZ_9@@/extras /var/lib/blocker-adulte/blocklists /run/blocker-adulte @@SZ_3@@
@@ -766,6 +771,11 @@ PathChanged=/etc/opt/edge/policies/managed
 [Install]
 WantedBy=multi-user.target
 __SZ_EOF__
+
+# Restore SELinux labels on freshly written units (Fedora / Silverblue 45)
+if command -v restorecon >/dev/null 2>&1; then
+    restorecon -Rv /etc/systemd/system/blocker-*.service /etc/systemd/system/blocker-*.timer /etc/systemd/system/blocker-*.path >/dev/null 2>&1 || true
+fi
 
 echo "[8/8] Validating dnsmasq, enabling units, committing transaction & running initial sync..."
 "${DNSMASQ_BIN}" --test --conf-file=/etc/dnsmasq.d/blocker-adulte.conf
