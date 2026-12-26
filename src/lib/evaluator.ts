@@ -8,6 +8,7 @@ import {
   domainMatchesRule,
   isValidHttpsUrl,
   isValidIpAddress,
+  isValidUpstreamIpAddress,
 } from '../data/repoData';
 
 export interface ProbeResult {
@@ -116,7 +117,8 @@ export function evaluateDomainQuery(
 export function runLiveProbes(
   config: BlockerConfig,
   personalDomains: string[],
-  uninstall: UninstallState
+  uninstall: UninstallState,
+  legitTargetsOverride?: string[]
 ): ProbeResult[] {
   const bypassTargets = [
     'dns.google',
@@ -126,7 +128,8 @@ export function runLiveProbes(
     ...(config.blockNoSafeSearchEngines ? ['yandex.com', 'search.brave.com'] : []),
   ];
   const safesearchTargets = ['www.google.com', 'www.youtube.com', 'www2.bing.com', 'duckduckgo.com'];
-  const legitTargets = ['mail.google.com', 'drive.google.com', 'wikipedia.org', 'github.com'];
+  const legitTargets =
+    legitTargetsOverride ?? ['mail.google.com', 'drive.google.com', 'wikipedia.org', 'github.com'];
 
   const results: ProbeResult[] = [];
 
@@ -159,10 +162,11 @@ export function runLiveProbes(
     const wronglyBlocked = res.status === 'blocked';
     const resolverStopped = res.status === 'disabled';
     const safesearchRedirect = res.status === 'safesearch';
+    const legitFailure = wronglyBlocked || safesearchRedirect;
     results.push({
       domain,
       category: 'legitimate',
-      outcome: wronglyBlocked ? 'bypassed' : resolverStopped ? 'unfiltered' : 'reachable',
+      outcome: legitFailure ? 'bypassed' : resolverStopped ? 'unfiltered' : 'reachable',
       detailFr: wronglyBlocked
         ? 'BLOQUÉ À TORT'
         : resolverStopped
@@ -211,6 +215,22 @@ export function evaluateHardeningAudit(
       detailFr: 'Corrigez ou videz l’amont secondaire avant export.',
       detailEn: 'Fix or clear the secondary upstream before exporting.',
     });
+  }
+
+  for (const [idx, upstream] of [
+    [1, config.upstream1],
+    [2, config.upstream2],
+  ] as const) {
+    if (isValidIpAddress(upstream) && !isValidUpstreamIpAddress(upstream)) {
+      findings.push({
+        id: `non-routable-upstream-${idx}`,
+        severity: 'critical',
+        titleFr: `Adresse BLOCKER_UPSTREAM_${idx} non utilisable`,
+        titleEn: `Unusable BLOCKER_UPSTREAM_${idx} address`,
+        detailFr: 'L’amont ne doit être ni une adresse non spécifiée (0.0.0.0/::) ni une boucle locale (127.0.0.0/8, ::1).',
+        detailEn: 'The upstream must not be unspecified (0.0.0.0/::) or loopback (127.0.0.0/8, ::1).',
+      });
+    }
   }
 
   for (const u of config.customListUrls) {

@@ -217,7 +217,7 @@ refresh_all_baseline() {
 valid_domain() {
     local d="$1"
     (( ${#d} <= 253 )) || return 1
-    [[ "${d}" =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*\.(xn--[a-zA-Z0-9-]+|[a-zA-Z]{2,})$ ]]
+    [[ "${d}" =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\.(xn--[a-zA-Z0-9-]{1,59}|[a-zA-Z]{2,63})$ ]]
 }
 
 # Validate only the BLOCKER_* keys actually present in a candidate config,
@@ -281,6 +281,39 @@ is_unspecified_ip() {
     [[ "$1" == *:* && -z "${1//[0:]/}" ]]
 }
 
+is_loopback_ip() {
+    local ip="$1" g left right last
+    local -a groups=()
+    [[ "${ip}" == 127.* ]] && return 0
+    [[ "${ip}" == *:* ]] || return 1
+    if [[ "${ip}" == *::* ]]; then
+        left="${ip%%::*}"
+        right="${ip#*::}"
+        if [[ -n "${left}" ]]; then
+            IFS=: read -r -a groups <<< "${left}"
+            for g in "${groups[@]}"; do
+                [[ "${g}" =~ ^0+$ ]] || return 1
+            done
+        fi
+        [[ -n "${right}" ]] || return 1
+        groups=()
+        IFS=: read -r -a groups <<< "${right}"
+        last="${groups[${#groups[@]}-1]}"
+        [[ "${last}" =~ ^0*1$ ]] || return 1
+        for g in "${groups[@]:0:${#groups[@]}-1}"; do
+            [[ "${g}" =~ ^0+$ ]] || return 1
+        done
+        return 0
+    fi
+    IFS=: read -r -a groups <<< "${ip}"
+    (( ${#groups[@]} == 8 )) || return 1
+    [[ "${groups[7]}" =~ ^0*1$ ]] || return 1
+    for g in "${groups[@]:0:7}"; do
+        [[ "${g}" =~ ^0+$ ]] || return 1
+    done
+    return 0
+}
+
 is_uint_ge() {
     local val="$1" min="$2" trimmed
     [[ "${val}" =~ ^[0-9]+$ ]] || return 1
@@ -334,6 +367,9 @@ if [[ -v BLOCKER_UPSTREAM_1 ]]; then
     if is_unspecified_ip "${BLOCKER_UPSTREAM_1}"; then
         cfg_fail "BLOCKER_UPSTREAM_1 must not be an unspecified address (0.0.0.0 or ::)"
     fi
+    if is_loopback_ip "${BLOCKER_UPSTREAM_1}"; then
+        cfg_fail "BLOCKER_UPSTREAM_1 must not be a loopback address (127.0.0.0/8 or ::1)"
+    fi
 fi
 if [[ -v BLOCKER_UPSTREAM_2 ]]; then
     if [[ -n "${BLOCKER_UPSTREAM_2}" ]]; then
@@ -342,6 +378,9 @@ if [[ -v BLOCKER_UPSTREAM_2 ]]; then
         fi
         if is_unspecified_ip "${BLOCKER_UPSTREAM_2}"; then
             cfg_fail "BLOCKER_UPSTREAM_2 must not be an unspecified address (0.0.0.0 or ::)"
+        fi
+        if is_loopback_ip "${BLOCKER_UPSTREAM_2}"; then
+            cfg_fail "BLOCKER_UPSTREAM_2 must not be a loopback address (127.0.0.0/8 or ::1)"
         fi
     fi
 fi

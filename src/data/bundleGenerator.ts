@@ -109,13 +109,13 @@ export function buildHardenedUninstallScript(config: BlockerConfig): string {
   const initramfsRemoval =
     config.osFamily === 'arch'
       ? `if [[ -f /etc/mkinitcpio.conf ]]; then
-            if grep -qE '^HOOKS=\\([^)]*\\bblocker-adulte\\b' /etc/mkinitcpio.conf; then
+            if grep -qE '^HOOKS=\\(([^)]*[[:space:]])?blocker-adulte([[:space:]]|\\))' /etc/mkinitcpio.conf; then
                 command -v chattr >/dev/null 2>&1 && chattr -i /etc/mkinitcpio.conf 2>/dev/null || true
                 if ! sed -i -E '/^HOOKS=\\(/{
                     :a
-                    s/^(HOOKS=\\()blocker-adulte[[:space:]]*/\\1/
+                    s/^(HOOKS=\\()blocker-adulte([[:space:]]+|\\))/\\1\\2/
                     ta
-                    s/^([^)]*)[[:space:]]+blocker-adulte([[:space:]]*[^)]*\\).*)$/\\1\\2/
+                    s/^([^)]*[[:space:]])blocker-adulte([[:space:]]+|\\))/\\1\\2/
                     ta
                     s/^(HOOKS=\\()[[:space:]]+/\\1/
                     :b
@@ -129,7 +129,7 @@ export function buildHardenedUninstallScript(config: BlockerConfig): string {
             fi
         fi
         rm -f /etc/mkinitcpio.conf.avant-blocker-adulte
-        if [[ -f /etc/mkinitcpio.conf ]] && grep -qE '^HOOKS=\\([^)]*\\bblocker-adulte\\b' /etc/mkinitcpio.conf; then
+        if [[ -f /etc/mkinitcpio.conf ]] && grep -qE '^HOOKS=\\(([^)]*[[:space:]])?blocker-adulte([[:space:]]|\\))' /etc/mkinitcpio.conf; then
             echo "[uninstall] ERROR: blocker-adulte hook still present in /etc/mkinitcpio.conf" >&2
             UNINSTALL_RC=1
         elif command -v mkinitcpio >/dev/null 2>&1; then
@@ -258,7 +258,7 @@ run_latehook() {
 __SZ_EOF__
 ${config.mkinitcpioHook ? `if [[ -f /etc/mkinitcpio.conf ]]; then
     MKINITCPIO_CHANGED=0
-    if ! grep -qE '^HOOKS=\\([^)]*\\bblocker-adulte\\b' /etc/mkinitcpio.conf; then
+    if ! grep -qE '^HOOKS=\\(([^)]*[[:space:]])?blocker-adulte([[:space:]]|\\))' /etc/mkinitcpio.conf; then
         cp -a /etc/mkinitcpio.conf "\${TX_STAGE}/mkinitcpio.conf.orig"
         sed -i -E 's/^(HOOKS=\\([^)]*)\\)/\\1 blocker-adulte)/' /etc/mkinitcpio.conf
         MKINITCPIO_CHANGED=1

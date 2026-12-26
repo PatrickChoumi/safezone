@@ -689,7 +689,7 @@ export const PROTECTED_FILES = [
 ];
 
 const DOMAIN_REGEX =
-  /^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*\.(xn--[a-zA-Z0-9-]+|[a-zA-Z]{2,})$/;
+  /^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\.(xn--[a-zA-Z0-9-]{1,59}|[a-zA-Z]{2,63})$/;
 
 export function sanitizeDomain(raw: string): string {
   return raw
@@ -729,6 +729,28 @@ export function isValidIpAddress(addr: string): boolean {
   const validGroup = (g: string) => /^[0-9a-fA-F]{1,4}$/.test(g);
   if (!left.every(validGroup) || !right.every(validGroup)) return false;
   return halves.length === 2 ? left.length + right.length < 8 : left.length === 8;
+}
+
+export function isUnspecifiedIpAddress(addr: string): boolean {
+  if (!isValidIpAddress(addr)) return false;
+  const t = addr.trim();
+  if (IPV4_REGEX.test(t)) return t === '0.0.0.0';
+  return t.split(':').every((g) => g === '' || /^0+$/.test(g));
+}
+
+export function isLoopbackIpAddress(addr: string): boolean {
+  if (!isValidIpAddress(addr)) return false;
+  const t = addr.trim();
+  if (IPV4_REGEX.test(t)) return t.startsWith('127.');
+  const halves = t.split('::');
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const groups = halves.length === 2 ? [...left, ...Array(8 - left.length - right.length).fill('0'), ...right] : left;
+  return groups.length === 8 && groups.slice(0, 7).every((g) => /^0+$/.test(g)) && /^0*1$/.test(groups[7]);
+}
+
+export function isValidUpstreamIpAddress(addr: string): boolean {
+  return isValidIpAddress(addr) && !isUnspecifiedIpAddress(addr) && !isLoopbackIpAddress(addr);
 }
 
 export function isValidHttpsUrl(url: string): boolean {

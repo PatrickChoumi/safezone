@@ -1943,6 +1943,11 @@ if [[ "$1" == "unmask" ]]; then echo "UNMASK: $2" >> "${logFile}"; exit 0; fi
     spawnSync('bash', [f, 'add-domain', tooLongDomain], { env, encoding: 'utf8' }).status === 1,
     'blocker-edit rejects domains longer than 253 characters'
   );
+  const label64Domain = `${'a'.repeat(64)}.com`;
+  assert(
+    spawnSync('bash', [f, 'add-domain', label64Domain], { env, encoding: 'utf8' }).status === 1,
+    'blocker-edit rejects domains with labels longer than 63 characters'
+  );
 
   // Tamper blocker.conf BEFORE add-domain -> add-domain MUST NOT bless the tampered blocker.conf!
   fs.writeFileSync(confPath, 'BLOCKER_COOLING_OFF_HOURS="0"\nBLOCKER_PARTNER_SHA256=""\n');
@@ -2348,6 +2353,11 @@ echo '0.0.0.0'
     ['upstream', 'BLOCKER_UPSTREAM_1="999.1.1.1"\n', 'BLOCKER_UPSTREAM_1 must be a valid IPv4 or IPv6 address'],
     ['upstream-unspecified-v4', 'BLOCKER_UPSTREAM_1="0.0.0.0"\n', 'must not be an unspecified address'],
     ['upstream-unspecified-v6', 'BLOCKER_UPSTREAM_2="::"\n', 'must not be an unspecified address'],
+    ['upstream-loopback-v4', 'BLOCKER_UPSTREAM_1="127.0.0.1"\n', 'must not be a loopback address'],
+    ['upstream-loopback-v4-range', 'BLOCKER_UPSTREAM_2="127.42.0.9"\n', 'must not be a loopback address'],
+    ['upstream-loopback-v6', 'BLOCKER_UPSTREAM_1="::1"\n', 'must not be a loopback address'],
+    ['upstream-loopback-v6-expanded', 'BLOCKER_UPSTREAM_2="0:0:0:0:0:0:0:1"\n', 'must not be a loopback address'],
+    ['upstream-loopback-v6-compressed', 'BLOCKER_UPSTREAM_1="::0:1"\n', 'must not be a loopback address'],
     ['hash-format', 'BLOCKER_PARTNER_SHA256="deadbeef"\n', 'BLOCKER_PARTNER_SHA256 must be empty or pbkdf2-sha256'],
     ['hash-iter', `BLOCKER_PARTNER_SHA256="pbkdf2-sha256:99999:00112233445566778899aabbccddeeff:${'a'.repeat(64)}"\n`, 'iteration count must be between 100000 and 5000000'],
     ['sources', 'BLOCKER_LIST_SOURCES="hosts|http://insecure.example/list"\n', 'BLOCKER_LIST_SOURCES lines must be fmt|https://'],
@@ -2659,7 +2669,7 @@ exit 0
     if (fam === 'arch') {
       fs.writeFileSync(
         path.join(root, 'etc/mkinitcpio.conf'),
-        'HOOKS=(base udev autodetect modconf block filesystems keyboard fsck) # keep  two spaces and (paren ) intact\n# (default) HOOKS=(base udev)\n# commented HOOKS=(base)\n'
+        'HOOKS=(base udev autodetect modconf block filesystems keyboard fsck blocker-adulte-extra my-blocker-adulte) # keep  two spaces and (paren ) intact\n# (default) HOOKS=(base udev)\n# commented HOOKS=(base)\n'
       );
     }
     const nftPersist = fam === 'rhel' || fam === 'atomic' ? 'etc/sysconfig/nftables.conf' : 'etc/nftables.conf';
@@ -2812,11 +2822,12 @@ exit 0
     if (fam === 'arch') {
       const mkConf = fs.readFileSync(path.join(root, 'etc/mkinitcpio.conf'), 'utf8');
       assert(
-        mkConf.includes('HOOKS=(base udev autodetect modconf block filesystems keyboard fsck blocker-adulte)') &&
-          mkConf.includes('# keep  two spaces and (paren ) intact') &&
+        mkConf.includes(
+          'HOOKS=(base udev autodetect modconf block filesystems keyboard fsck blocker-adulte-extra my-blocker-adulte blocker-adulte) # keep  two spaces and (paren ) intact'
+        ) &&
           mkConf.includes('# (default) HOOKS=(base udev)') &&
           mkConf.includes('# commented HOOKS=(base)'),
-        `e2e:arch: blocker-adulte hook added only to active HOOKS (comments untouched)`
+        `e2e:arch: blocker-adulte hook added only to active HOOKS (prefix lookalikes & comments untouched)`
       );
       assert(!fs.existsSync(path.join(root, 'etc/mkinitcpio.conf.avant-blocker-adulte')), `e2e:arch: no stale mkinitcpio backup created`);
       assert(log.includes('mkinitcpio: -P'), `e2e:arch: mkinitcpio -P executed`);
@@ -2836,7 +2847,7 @@ exit 0
       if (fam === 'arch') {
         // Simulate a user change made after install: must survive uninstall (only the hook token is removed)
         const mkNow = fs.readFileSync(path.join(root, 'etc/mkinitcpio.conf'), 'utf8');
-        fs.writeFileSync(path.join(root, 'etc/mkinitcpio.conf'), mkNow.replace('blocker-adulte)', 'blocker-adulte btrfs)'));
+        fs.writeFileSync(path.join(root, 'etc/mkinitcpio.conf'), mkNow.replace(' blocker-adulte)', ' blocker-adulte btrfs)'));
       }
       // Simulate lockdown drop-ins that phase 3 must remove
       fs.mkdirSync(path.join(root, 'etc/sudoers.d'), { recursive: true });
@@ -2905,10 +2916,11 @@ exit 0
       } else {
         const mkAfter = fs.readFileSync(path.join(root, 'etc/mkinitcpio.conf'), 'utf8');
         assert(
-          mkAfter === 'HOOKS=(base udev autodetect modconf block filesystems keyboard fsck btrfs) # keep  two spaces and (paren ) intact\n# (default) HOOKS=(base udev)\n# commented HOOKS=(base)\n' &&
-            !mkAfter.includes('blocker-adulte') &&
+          mkAfter ===
+            'HOOKS=(base udev autodetect modconf block filesystems keyboard fsck blocker-adulte-extra my-blocker-adulte btrfs) # keep  two spaces and (paren ) intact\n# (default) HOOKS=(base udev)\n# commented HOOKS=(base)\n' &&
+            !/(^|[\s(])blocker-adulte([\s)]|$)/m.test(mkAfter.replace(/^#.*$/gm, '')) &&
             !fs.existsSync(path.join(root, 'etc/mkinitcpio.conf.avant-blocker-adulte')),
-          'e2e:arch: uninstall strips only blocker-adulte from HOOKS, preserves later user changes & trailing comments, no stale backup'
+          'e2e:arch: uninstall strips only the standalone blocker-adulte token, preserves prefix lookalikes, later changes & comments'
         );
         assert(!fs.existsSync(path.join(root, 'etc/initcpio/hooks/blocker-adulte')) && !fs.existsSync(path.join(root, 'etc/initcpio/install/blocker-adulte')), 'e2e:arch: uninstall removed initcpio hook files');
       }
@@ -3731,6 +3743,38 @@ exec /usr/bin/install "$@"
         manualArch.includes('nft delete table inet blocker_adulte_tunnels 2>/dev/null || true'),
       'manual uninstall cleans lockdown drop-ins, uses tolerant nft delete and fixed Arch hook stripping'
     );
+    {
+      const manualSedMatch = manualArch.match(/sudo sed -i -E '([^']+)' \/etc\/mkinitcpio\.conf/);
+      assert(Boolean(manualSedMatch), 'manual arch uninstall exposes its mkinitcpio sed expression');
+      if (manualSedMatch) {
+        const edgeMk = path.join(tmp, 'manual-mkinitcpio-edge.conf');
+        fs.writeFileSync(
+          edgeMk,
+          [
+            'HOOKS=(blocker-adulte base)',
+            'HOOKS=(base blocker-adulte fsck)',
+            'HOOKS=(blocker-adulte-extra my-blocker-adulte fsck)',
+            'HOOKS=(base  blocker-adulte  fsck) # keep  two spaces',
+            'HOOKS=(blocker-adultebase)',
+            'HOOKS=(base blocker-adulte)',
+          ].join('\n') + '\n'
+        );
+        const rMkSed = spawnSync('sed', ['-i', '-E', manualSedMatch[1], edgeMk], { encoding: 'utf8' });
+        assert(
+          rMkSed.status === 0 &&
+            fs.readFileSync(edgeMk, 'utf8') ===
+              [
+                'HOOKS=(base)',
+                'HOOKS=(base fsck)',
+                'HOOKS=(blocker-adulte-extra my-blocker-adulte fsck)',
+                'HOOKS=(base fsck) # keep  two spaces',
+                'HOOKS=(blocker-adultebase)',
+                'HOOKS=(base)',
+              ].join('\n') + '\n',
+          'manual arch sed removes only standalone blocker-adulte tokens and preserves prefix lookalikes/comment spacing'
+        );
+      }
+    }
     const manualAlp = gn.buildManualUninstallProcedure({ ...rp.DEFAULT_CONFIG, osFamily: 'alpine' }, 'en');
     assert(
       manualAlp.includes('No initramfs generator on Alpine') &&
@@ -4053,6 +4097,12 @@ section('5. Evaluator & validator unit tests');
 {
   assert(rp.sanitizeDomain('  HTTPS://WWW.Example.COM/foo/bar ') === 'example.com', 'sanitizeDomain strips scheme/www/path');
   assert(rp.isValidDomain('sub.example.com') && !rp.isValidDomain('bad domain'), 'isValidDomain works');
+  assert(
+    rp.isValidDomain(`${'a'.repeat(63)}.com`) &&
+      !rp.isValidDomain(`${'a'.repeat(64)}.com`) &&
+      !rp.isValidDomain(`${'a'.repeat(60)}.${'b'.repeat(64)}.com`),
+    'isValidDomain enforces the 63-character DNS label limit'
+  );
   assert(rp.isValidIpAddress('94.140.14.15') && !rp.isValidIpAddress('999.0.0.1'), 'isValidIpAddress validates IPv4 octets');
   assert(
     rp.isValidIpAddress('::1') &&
@@ -4062,6 +4112,34 @@ section('5. Evaluator & validator unit tests');
       !rp.isValidIpAddress('1::2::3') &&
       !rp.isValidIpAddress('1:2:3:4:5:6:7:8:9'),
     'isValidIpAddress strictly validates IPv6 syntax'
+  );
+  assert(
+    rp.isUnspecifiedIpAddress('0.0.0.0') &&
+      rp.isUnspecifiedIpAddress('::') &&
+      rp.isUnspecifiedIpAddress('0:0:0:0:0:0:0:0') &&
+      !rp.isUnspecifiedIpAddress('::1') &&
+      !rp.isUnspecifiedIpAddress('1.1.1.1'),
+    'isUnspecifiedIpAddress detects unspecified IPv4/IPv6 addresses'
+  );
+  assert(
+    rp.isLoopbackIpAddress('127.0.0.1') &&
+      rp.isLoopbackIpAddress('127.42.0.9') &&
+      rp.isLoopbackIpAddress('::1') &&
+      rp.isLoopbackIpAddress('0:0:0:0:0:0:0:1') &&
+      rp.isLoopbackIpAddress('::0:1') &&
+      !rp.isLoopbackIpAddress('1::') &&
+      !rp.isLoopbackIpAddress('1.1.1.1'),
+    'isLoopbackIpAddress detects loopback IPv4/IPv6 addresses only'
+  );
+  assert(
+    rp.isValidUpstreamIpAddress('94.140.14.15') &&
+      rp.isValidUpstreamIpAddress('2606:4700:4700::1111') &&
+      !rp.isValidUpstreamIpAddress('0.0.0.0') &&
+      !rp.isValidUpstreamIpAddress('::') &&
+      !rp.isValidUpstreamIpAddress('127.0.0.1') &&
+      !rp.isValidUpstreamIpAddress('::1') &&
+      !rp.isValidUpstreamIpAddress('999.1.1.1'),
+    'isValidUpstreamIpAddress rejects invalid, unspecified and loopback upstreams'
   );
   // Shell-escaping test for buildBlockerConf
   const injConf = gn.buildBlockerConf({
@@ -4091,6 +4169,19 @@ section('5. Evaluator & validator unit tests');
   assert(
     Boolean(githubProbe) && githubProbe.outcome === 'bypassed' && githubProbe.detailFr === 'BLOQUÉ À TORT',
     'legit probe flags a legitimately reachable domain blocked by personal list'
+  );
+  const probesSafeSearchLegit = ev.runLiveProbes(rp.DEFAULT_CONFIG, PERSONAL, rp.INITIAL_UNINSTALL_STATE, ['www.google.com']);
+  const safesearchLegitProbe = probesSafeSearchLegit.find((p) => p.domain === 'www.google.com' && p.category === 'legitimate');
+  assert(
+    Boolean(safesearchLegitProbe) &&
+      safesearchLegitProbe.outcome === 'bypassed' &&
+      safesearchLegitProbe.detailFr === 'redirigé SafeSearch',
+    'legit probe treats an unexpected SafeSearch redirect as a failure instead of reachable'
+  );
+  const fLoopback = ev.evaluateHardeningAudit({ ...rp.DEFAULT_CONFIG, upstream1: '127.0.0.1', upstream2: '::1' }, PERSONAL);
+  assert(
+    fLoopback.filter((f) => f.id.startsWith('non-routable-upstream-') && f.severity === 'critical').length === 2,
+    'hardening audit flags loopback upstreams as critical findings'
   );
 
   const st = ev.evaluateComponents(rp.DEFAULT_CONFIG, PERSONAL, rp.INITIAL_UNINSTALL_STATE);

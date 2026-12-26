@@ -139,7 +139,7 @@ Distribution specifics:
 | 5 | **Reaction to reinstallation** | systemd `path` unit `blocker-policies.path` watching the policy directories (+ 5-minute self-heal, Flatpak overrides) |
 | 6 | **Resolver watchdog** | `blocker-guard.service` watches `blocker-resolver.service` and nftables; `systemd` restarts both services on failure |
 | 7 | **Self-heal timer** | Full pass every 5 min: baseline integrity, policies, nftables, services, `chattr +i` |
-| 8 | **auditd logging** | 33 watches (34 on RHEL/Atomic) on protected files, rules, and binaries; records without blocking |
+| 8 | **auditd logging** | 34 watches (35 on RHEL/Atomic) on protected files, rules, and binaries; records without blocking |
 
 Key points:
 

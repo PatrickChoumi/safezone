@@ -9,8 +9,8 @@ import {
   UPSTREAM_PRESETS,
   applyStrictnessProfile,
   derivePartnerPasswordHash,
-  isValidIpAddress,
   isValidPartnerPasswordHash,
+  isValidUpstreamIpAddress,
   m,
   normalizePartnerPassphrase,
 } from '../data/repoData';
@@ -33,8 +33,8 @@ export function ConfigView({ lang, config, onChange }: ConfigViewProps) {
   const [hashFeedback, setHashFeedback] = useState('');
   const profile = OS_PROFILES[config.osFamily];
 
-  const upstream1Valid = isValidIpAddress(config.upstream1);
-  const upstream2Valid = !config.upstream2.trim() || isValidIpAddress(config.upstream2);
+  const upstream1Valid = isValidUpstreamIpAddress(config.upstream1);
+  const upstream2Valid = !config.upstream2.trim() || isValidUpstreamIpAddress(config.upstream2);
 
   const previewText =
     previewTab === 'blocker'

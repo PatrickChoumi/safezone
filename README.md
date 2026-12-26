@@ -141,7 +141,7 @@ Spécificités :
 | 5 | **Réaction à la réinstallation** | Unité `path` systemd `blocker-policies.path` surveillant les répertoires de policies (+ self-heal toutes les 5 min, overrides Flatpak) |
 | 6 | **Surveillance du résolveur** | `blocker-guard.service` surveille `blocker-resolver.service` et nftables ; `systemd` relance les deux services en cas d’échec |
 | 7 | **Timer de self-heal** | Passe complète toutes les 5 min : intégrité baseline, policies, nftables, services, `chattr +i` |
-| 8 | **Journalisation auditd** | 33 watches (34 sur RHEL/Atomic) sur les fichiers protégés, règles et binaires ; enregistre sans bloquer |
+| 8 | **Journalisation auditd** | 34 watches (35 sur RHEL/Atomic) sur les fichiers protégés, règles et binaires ; enregistre sans bloquer |
 
 Points importants :
 
