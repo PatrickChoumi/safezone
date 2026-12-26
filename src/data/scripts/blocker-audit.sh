@@ -142,11 +142,58 @@ fi
 
 # 3. nftables tables (verify rules actually exist, catching flushed/empty tables)
 if command -v nft >/dev/null 2>&1; then
+    nft_nat_has_prerouting_guard() {
+        local text_out="$1" json_out="" rc=0
+        if command -v python3 >/dev/null 2>&1; then
+            json_out="$(nft -j list table ip blocker_adulte_nat 2>/dev/null || true)"
+            if [[ "${json_out}" == "{"* ]]; then
+                python3 - "${json_out}" <<'__SZ_NFT_CHECK__'
+import json, sys
+try:
+    data = json.loads(sys.argv[1])
+except Exception:
+    sys.exit(2)
+items = data.get("nftables", [])
+has_prerouting = False
+has_redirect53 = False
+if_neg = set()
+for item in items:
+    if "chain" in item and item["chain"].get("name") == "prerouting":
+        has_prerouting = True
+    rule = item.get("rule")
+    if not rule or rule.get("chain") != "prerouting":
+        continue
+    for expr in rule.get("expr", []):
+        red = expr.get("redirect")
+        if isinstance(red, dict) and red.get("port") == 53:
+            has_redirect53 = True
+        m = expr.get("match")
+        if isinstance(m, dict) and m.get("op") == "!=":
+            left = m.get("left", {})
+            if isinstance(left, dict) and left.get("meta", {}).get("key") == "iifname":
+                right = m.get("right")
+                if isinstance(right, str):
+                    if_neg.add(right)
+                elif isinstance(right, dict) and isinstance(right.get("set"), list):
+                    for s in right["set"]:
+                        if isinstance(s, str):
+                            if_neg.add(s)
+if has_prerouting and has_redirect53 and "veth*" in if_neg and "virbr*" in if_neg:
+    sys.exit(0)
+sys.exit(1)
+__SZ_NFT_CHECK__
+                rc=$?
+                if [[ "${rc}" -eq 0 ]]; then return 0; fi
+                if [[ "${rc}" -eq 1 ]]; then return 1; fi
+            fi
+        fi
+        grep -qE 'redirect to :53' <<< "${text_out}" && grep -q 'chain prerouting' <<< "${text_out}" && grep -qE 'iifname != "veth\*"' <<< "${text_out}" && grep -qE 'iifname != "virbr\*"' <<< "${text_out}"
+    }
     nft_table_has_rules() {
         local family="$1" name="$2" out=""
         out="$(nft list table "${family}" "${name}" 2>/dev/null)" || return 1
         case "${family}:${name}" in
-            ip:blocker_adulte_nat) grep -qE 'redirect to :53' <<< "${out}" && grep -q 'chain prerouting' <<< "${out}" && grep -qE 'iifname != "veth\*"' <<< "${out}" && grep -qE 'iifname != "virbr\*"' <<< "${out}" ;;
+            ip:blocker_adulte_nat) nft_nat_has_prerouting_guard "${out}" ;;
             inet:blocker_adulte) grep -qE '(reject|drop)' <<< "${out}" ;;
             inet:blocker_adulte_tunnels) grep -qE '(reject|drop)' <<< "${out}" ;;
             *) [[ -n "${out}" ]] ;;

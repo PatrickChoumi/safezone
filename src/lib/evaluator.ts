@@ -246,6 +246,17 @@ export function evaluateHardeningAudit(
     }
   }
 
+  if (config.alertWebhookUrl.trim() && !isValidHttpsUrl(config.alertWebhookUrl.trim())) {
+    findings.push({
+      id: 'bad-alert-webhook',
+      severity: 'warning',
+      titleFr: 'URL de webhook d’alerte invalide',
+      titleEn: 'Invalid alert webhook URL',
+      detailFr: 'Le webhook d’alerte doit être une URL https:// valide (sinon les alertes sont ignorées).',
+      detailEn: 'The alert webhook must be a valid https:// URL (otherwise alerts are skipped).',
+    });
+  }
+
   if (!config.blockIpv6DnsStrict) {
     findings.push({
       id: 'ipv6-leak',
@@ -770,4 +781,115 @@ export function evaluateComponents(
   );
 
   return { components, gaps, counts };
+}
+
+export interface FrictionItem {
+  id: string;
+  level: 'very-high' | 'high' | 'medium' | 'low';
+  score: number; // 0..100
+  scenarioFr: string;
+  scenarioEn: string;
+  detailFr: string;
+  detailEn: string;
+}
+
+export function evaluateFrictionMatrix(config: BlockerConfig): {
+  overallScore: number;
+  items: FrictionItem[];
+} {
+  const managedCount = Object.values(config.browsers).filter(Boolean).length;
+  const openSnitchOn = config.deployOpenSnitchRules || config.profile === 'maximum';
+  const hasPartner = Boolean(config.partnerPasswordHash.trim());
+  const hasWebhook = Boolean(config.alertWebhookUrl.trim() && isValidHttpsUrl(config.alertWebhookUrl.trim()));
+
+  const items: FrictionItem[] = [
+    {
+      id: 'private-mode',
+      level: config.blockGuestAndProfiles && managedCount >= 3 ? 'very-high' : managedCount > 0 ? 'high' : 'low',
+      score: config.blockGuestAndProfiles && managedCount >= 3 ? 95 : managedCount > 0 ? 65 : 20,
+      scenarioFr: 'Navigation privée / nouveau profil',
+      scenarioEn: 'Incognito / fresh browser profile',
+      detailFr: config.blockGuestAndProfiles
+        ? `${managedCount}/5 navigateurs verrouillés (invité & ajout de profil coupés).`
+        : `${managedCount}/5 navigateurs gérés, mais mode invité/profil encore ouverts.`,
+      detailEn: config.blockGuestAndProfiles
+        ? `${managedCount}/5 browsers locked (guest & new profiles disabled).`
+        : `${managedCount}/5 browsers managed, but guest/profiles remain open.`,
+    },
+    {
+      id: 'doh-dot-quic',
+      level: config.blockIpv6DnsStrict && config.blockEchAndSvcb && config.blockQuicGlobal ? 'very-high' : config.blockIpv6DnsStrict ? 'high' : 'low',
+      score: config.blockIpv6DnsStrict && config.blockEchAndSvcb && config.blockQuicGlobal ? 95 : config.blockIpv6DnsStrict ? 75 : 30,
+      scenarioFr: 'DoH / DoT / QUIC / DNS IPv6',
+      scenarioEn: 'DoH / DoT / QUIC / IPv6 DNS',
+      detailFr:
+        config.blockIpv6DnsStrict && config.blockEchAndSvcb && config.blockQuicGlobal
+          ? 'DNS forcé sur 127.0.0.1:53, RR 64/65 filtrés, UDP/443 bloqué.'
+          : 'Un ou plusieurs verrous DNS/QUIC/ECH sont désactivés.',
+      detailEn:
+        config.blockIpv6DnsStrict && config.blockEchAndSvcb && config.blockQuicGlobal
+          ? 'DNS forced to 127.0.0.1:53, RR 64/65 stripped, UDP/443 dropped.'
+          : 'One or more DNS/QUIC/ECH locks are disabled.',
+    },
+    {
+      id: 'unmanaged-browser',
+      level: openSnitchOn ? 'high' : 'low',
+      score: openSnitchOn ? 85 : 30,
+      scenarioFr: 'Installer un autre navigateur',
+      scenarioEn: 'Install an unmanaged browser',
+      detailFr: openSnitchOn
+        ? 'Règles OpenSnitch déployées (binaires alternatifs & Tor bloqués).'
+        : 'Détecté par blocker-audit, mais non bloqué sans OpenSnitch.',
+      detailEn: openSnitchOn
+        ? 'OpenSnitch rules deployed (alternative browsers & Tor blocked).'
+        : 'Warned by blocker-audit, but not blocked unless OpenSnitch is enabled.',
+    },
+    {
+      id: 'vpn-tcp-443',
+      level: openSnitchOn && config.blockTunnels ? 'high' : config.blockTunnels ? 'medium' : 'low',
+      score: openSnitchOn && config.blockTunnels ? 80 : config.blockTunnels ? 55 : 15,
+      scenarioFr: 'VPN / proxy chiffré sur TCP 443',
+      scenarioEn: 'Encrypted VPN / proxy on TCP 443',
+      detailFr: openSnitchOn
+        ? 'Ports tunnels coupés + binaires VPN/cloudflared/autossh bloqués.'
+        : config.blockTunnels
+        ? 'Ports classiques coupés ; VPN sur TCP 443 reste possible sans OpenSnitch.'
+        : 'Blocage des tunnels désactivé.',
+      detailEn: openSnitchOn
+        ? 'Tunnel ports blocked + VPN/cloudflared/autossh binaries denied.'
+        : config.blockTunnels
+        ? 'Standard ports blocked; TCP/443 VPN remains possible without OpenSnitch.'
+        : 'Tunnel blocking disabled.',
+    },
+    {
+      id: 'impulse-uninstall',
+      level:
+        config.coolingOffHours >= 72 && hasPartner && (hasWebhook || config.uninstallPhaseGapMin > 0)
+          ? 'very-high'
+          : config.coolingOffHours >= 24 || hasPartner
+          ? 'high'
+          : 'low',
+      score:
+        (config.coolingOffHours >= 72 ? 35 : config.coolingOffHours >= 24 ? 25 : 0) +
+        (hasPartner ? 35 : 0) +
+        (hasWebhook ? 15 : 0) +
+        (config.uninstallPhaseGapMin > 0 ? 15 : 0),
+      scenarioFr: 'Retrait impulsif / horloge BIOS / essais répétés',
+      scenarioEn: 'Impulsive removal / BIOS clock / repeated guesses',
+      detailFr: `Délai ${config.coolingOffHours} h · phrase partenaire ${hasPartner ? 'oui' : 'non'} · pause P1→P3 ${config.uninstallPhaseGapMin} min · alerte ${hasWebhook ? 'active' : 'off'}.`,
+      detailEn: `Delay ${config.coolingOffHours} h · partner lock ${hasPartner ? 'on' : 'off'} · P1→P3 gap ${config.uninstallPhaseGapMin} min · webhook ${hasWebhook ? 'on' : 'off'}.`,
+    },
+    {
+      id: 'root-live-usb',
+      level: hasPartner && hasWebhook ? 'medium' : 'low',
+      score: hasPartner && hasWebhook ? 50 : 25,
+      scenarioFr: 'Accès root / Live USB',
+      scenarioEn: 'Root access / Live USB',
+      detailFr: 'Compléter avec blocker-lockdown-user (compte quotidien sans sudo/docker/lxd) + mot de passe UEFI.',
+      detailEn: 'Pair with blocker-lockdown-user (daily account without sudo/docker/lxd) + UEFI password.',
+    },
+  ];
+
+  const overallScore = Math.round(items.reduce((sum, item) => sum + item.score, 0) / items.length);
+  return { overallScore, items };
 }

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { AlertTriangle, CheckCircle2, Play, Search, XCircle } from 'lucide-react';
 import type { BlockerConfig, Lang, RepairLogEntry, UninstallState } from '../types';
 import { OS_PROFILES, PERMANENT_LIMITS, m } from '../data/repoData';
-import { evaluateComponents, evaluateDomainQuery, runLiveProbes } from '../lib/evaluator';
+import { evaluateComponents, evaluateDomainQuery, evaluateFrictionMatrix, runLiveProbes } from '../lib/evaluator';
 
 interface StatusViewProps {
   lang: Lang;
@@ -28,6 +28,7 @@ export function StatusView({
 
   const profile = OS_PROFILES[config.osFamily];
   const { components, gaps, counts } = evaluateComponents(config, personalDomains, uninstall);
+  const friction = evaluateFrictionMatrix(config);
   const probes = runLiveProbes(config, personalDomains, uninstall);
   const testResult = query.trim()
     ? evaluateDomainQuery(query, config, personalDomains, uninstall)
@@ -335,6 +336,58 @@ export function StatusView({
           </div>
         </section>
       </div>
+
+      {/* Friction matrix */}
+      <section className="rounded-lg border border-slate-200 bg-white">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 px-5 py-4">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">
+              {m(lang, 'Coût réel d’un contournement (friction)', 'Real-world bypass friction')}
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-500">
+              {m(
+                lang,
+                'Évalue la difficulté pratique de chaque raccourci impulsif selon votre configuration.',
+                'Estimates how inconvenient each impulsive bypass path is under your current configuration.'
+              )}
+            </p>
+          </div>
+          <div className="font-mono text-sm font-semibold tabular-nums text-slate-900">
+            {friction.overallScore}/100
+          </div>
+        </div>
+        <div className="divide-y divide-slate-100 text-xs">
+          {friction.items.map((item) => {
+            const badgeClass =
+              item.level === 'very-high'
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                : item.level === 'high'
+                ? 'bg-sky-50 text-sky-700 border-sky-200'
+                : item.level === 'medium'
+                ? 'bg-amber-50 text-amber-700 border-amber-200'
+                : 'bg-red-50 text-red-700 border-red-200';
+            const badgeLabel =
+              item.level === 'very-high'
+                ? m(lang, 'Très élevé', 'Very high')
+                : item.level === 'high'
+                ? m(lang, 'Élevé', 'High')
+                : item.level === 'medium'
+                ? m(lang, 'Moyen', 'Medium')
+                : m(lang, 'Faible', 'Low');
+            return (
+              <div key={item.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
+                <div className="min-w-0">
+                  <div className="font-medium text-slate-900">{m(lang, item.scenarioFr, item.scenarioEn)}</div>
+                  <div className="text-slate-500">{m(lang, item.detailFr, item.detailEn)}</div>
+                </div>
+                <span className={`inline-flex items-center rounded border px-2 py-0.5 font-semibold whitespace-nowrap shrink-0 ${badgeClass}`}>
+                  {badgeLabel} · {item.score}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      </section>
 
       {/* Gaps & Permanent limits */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">

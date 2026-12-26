@@ -346,7 +346,7 @@ refresh_all_baseline() {
 valid_domain() {
     local d="$1"
     (( ${#d} <= 253 )) || return 1
-    [[ "${d}" =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\.(xn--[a-zA-Z0-9-]{1,59}|[a-zA-Z]{2,63})$ ]]
+    [[ "${d}" =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\.(xn--[a-zA-Z0-9-]{0,58}[a-zA-Z0-9]|[a-zA-Z]{2,63})$ ]]
 }
 
 # Validate only the BLOCKER_* keys actually present in a candidate config,
@@ -477,6 +477,12 @@ for key in \
     fi
 done
 
+if [[ -v BLOCKER_LANG ]]; then
+    case "${BLOCKER_LANG}" in
+        auto|fr|en) ;;
+        *) cfg_fail "BLOCKER_LANG must be auto, fr or en" ;;
+    esac
+fi
 if [[ -v BLOCKER_PROFILE ]]; then
     case "${BLOCKER_PROFILE}" in
         standard|strict|maximum) ;;

@@ -4166,8 +4166,10 @@ section('5. Evaluator & validator unit tests');
   assert(
     rp.isValidDomain(`${'a'.repeat(63)}.com`) &&
       !rp.isValidDomain(`${'a'.repeat(64)}.com`) &&
-      !rp.isValidDomain(`${'a'.repeat(60)}.${'b'.repeat(64)}.com`),
-    'isValidDomain enforces the 63-character DNS label limit'
+      !rp.isValidDomain(`${'a'.repeat(60)}.${'b'.repeat(64)}.com`) &&
+      rp.isValidDomain('example.xn--p1ai') &&
+      !rp.isValidDomain('example.xn--abc-'),
+    'isValidDomain enforces the 63-character DNS label limit and punycode TLD format'
   );
   assert(rp.isValidIpAddress('94.140.14.15') && !rp.isValidIpAddress('999.0.0.1'), 'isValidIpAddress validates IPv4 octets');
   assert(
@@ -4248,6 +4250,21 @@ section('5. Evaluator & validator unit tests');
   assert(
     fLoopback.filter((f) => f.id.startsWith('non-routable-upstream-') && f.severity === 'critical').length === 2,
     'hardening audit flags loopback upstreams as critical findings'
+  );
+  const fWebhook = ev.evaluateHardeningAudit({ ...rp.DEFAULT_CONFIG, alertWebhookUrl: 'http://ntfy.example/topic' }, PERSONAL);
+  assert(
+    fWebhook.some((f) => f.id === 'bad-alert-webhook' && f.severity === 'warning'),
+    'hardening audit warns on non-HTTPS alert webhook URL'
+  );
+  const fricBase = ev.evaluateFrictionMatrix(rp.DEFAULT_CONFIG);
+  const fricMax = ev.evaluateFrictionMatrix({
+    ...rp.applyStrictnessProfile(rp.DEFAULT_CONFIG, 'maximum'),
+    partnerPasswordHash: makePartnerHash('partner-secret-42'),
+    alertWebhookUrl: 'https://ntfy.example/topic',
+  });
+  assert(
+    fricMax.overallScore > fricBase.overallScore && fricMax.items.length === 6,
+    'evaluateFrictionMatrix scores hardened config above default'
   );
 
   const st = ev.evaluateComponents(rp.DEFAULT_CONFIG, PERSONAL, rp.INITIAL_UNINSTALL_STATE);

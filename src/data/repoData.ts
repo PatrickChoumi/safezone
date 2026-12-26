@@ -698,7 +698,7 @@ export const PROTECTED_FILES = [
 ];
 
 const DOMAIN_REGEX =
-  /^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\.(xn--[a-zA-Z0-9-]{1,59}|[a-zA-Z]{2,63})$/;
+  /^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\.(xn--[a-zA-Z0-9-]{0,58}[a-zA-Z0-9]|[a-zA-Z]{2,63})$/;
 
 export function sanitizeDomain(raw: string): string {
   return raw
