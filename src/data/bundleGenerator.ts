@@ -396,7 +396,11 @@ ${f.content}
 __SZ_EOF__`
   )
   .join('\n'),
-    config.profile === 'maximum' ? `install -m 0644 ${shareDir}/extras/sz-deny-unmanaged-browsers.json /etc/opensnitchd/rules/` : `# Optional unmanaged-browser block saved at ${shareDir}/extras/sz-deny-unmanaged-browsers.json`,
+    config.deployOpenSnitchRules || config.profile === 'maximum'
+      ? `install -d -m 0755 /etc/opensnitchd/rules
+install -m 0644 ${shareDir}/extras/sz-deny-tor-stack.json ${shareDir}/extras/sz-deny-vpn-binaries.json ${shareDir}/extras/sz-deny-proxies.json /etc/opensnitchd/rules/
+install -m 0644 ${shareDir}/extras/sz-deny-unmanaged-browsers.json /etc/opensnitchd/rules/`
+      : `# Optional unmanaged-browser block saved at ${shareDir}/extras/sz-deny-unmanaged-browsers.json`,
     squidConf,
     e2Urls,
     buildVmPreflightScript(isAtomic),

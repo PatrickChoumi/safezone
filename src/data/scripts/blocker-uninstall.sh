@@ -8,16 +8,19 @@ BASEDIR="/var/lib/blocker-adulte/baseline"
 LOCK_CONF="${CONF}"
 [[ -r "${BASEDIR}/blocker.conf" ]] && LOCK_CONF="${BASEDIR}/blocker.conf"
 # Lock settings are authoritative only from the protected baseline/config file.
-# Never honor BLOCKER_COOLING_OFF_HOURS / BLOCKER_PARTNER_HASH / BLOCKER_ALERT_WEBHOOK_URL from the caller's environment.
-unset BLOCKER_COOLING_OFF_HOURS BLOCKER_PARTNER_HASH BLOCKER_PARTNER_SHA256 BLOCKER_ALERT_WEBHOOK_URL
+# Never honor BLOCKER_COOLING_OFF_HOURS / BLOCKER_UNINSTALL_PHASE_GAP_MIN / BLOCKER_PARTNER_HASH / BLOCKER_ALERT_WEBHOOK_URL from the caller's environment.
+unset BLOCKER_COOLING_OFF_HOURS BLOCKER_UNINSTALL_PHASE_GAP_MIN BLOCKER_PARTNER_HASH BLOCKER_PARTNER_SHA256 BLOCKER_ALERT_WEBHOOK_URL
 # shellcheck source=/dev/null
 [[ -r "${LOCK_CONF}" ]] && source "${LOCK_CONF}"
 
 COOLING_HOURS="${BLOCKER_COOLING_OFF_HOURS-@@SZ_1@@}"
 [[ "${COOLING_HOURS}" =~ ^[0-9]+$ ]] || COOLING_HOURS=@@SZ_2@@
+PHASE_GAP_MIN="${BLOCKER_UNINSTALL_PHASE_GAP_MIN-0}"
+[[ "${PHASE_GAP_MIN}" =~ ^[0-9]+$ ]] || PHASE_GAP_MIN=0
 PARTNER_HASH="${BLOCKER_PARTNER_HASH-${BLOCKER_PARTNER_SHA256-@@SZ_3@@}}"
 ALERT_WEBHOOK_URL="${BLOCKER_ALERT_WEBHOOK_URL-}"
 UNLOCK_FILE="/var/lib/blocker-adulte/unlock-request"
+PHASE1_AT_FILE="/var/lib/blocker-adulte/phase1-at"
 PARTNER_FAIL_FILE="/var/lib/blocker-adulte/partner-auth-failures"
 EVENTS_LOG="/var/lib/blocker-adulte/events.log"
 RUNDIR="/run/blocker-adulte"
@@ -326,6 +329,42 @@ case "${phase}" in
             echo "ERROR: Run phase 2 before phase 3." >&2
             exit 1
         fi
+        if [[ "${PHASE_GAP_MIN}" -gt 0 && -f "${PHASE1_AT_FILE}" ]]; then
+            p1_now="$(date +%s)"
+            p1_started="$(unlock_field started "${PHASE1_AT_FILE}")"
+            p1_boot="$(unlock_field boot_id "${PHASE1_AT_FILE}")"
+            p1_mono="$(unlock_field mono "${PHASE1_AT_FILE}")"
+            p1_gap_sec=$(( PHASE_GAP_MIN * 60 ))
+            if [[ "${p1_started}" =~ ^[0-9]+$ && "${p1_mono}" =~ ^[0-9]+$ && -n "${p1_boot}" ]]; then
+                p1_elapsed=$(( p1_now - p1_started ))
+                p1_cur_boot="$(clock_boot_id)"
+                p1_cur_mono="$(clock_mono)"
+                if [[ "${p1_elapsed}" -lt 0 ]]; then
+                    log_event "phase-gap-reset" "clock moved backwards before phase 3"
+                    echo "ERROR: Clock moved backwards before phase 3." >&2
+                    exit 1
+                fi
+                if [[ "${p1_boot}" == "${p1_cur_boot}" ]]; then
+                    p1_drift=$(( p1_elapsed - (p1_cur_mono - p1_mono) ))
+                    if [[ "${p1_drift}" -gt 5 || "${p1_drift}" -lt -5 ]]; then
+                        log_event "phase-gap-reset" "clock jump (${p1_drift}s) before phase 3"
+                        echo "ERROR: Clock jump detected before phase 3." >&2
+                        exit 1
+                    fi
+                elif p1_ext="$(external_clock_epoch)" && [[ $(( p1_now - p1_ext )) -gt 300 ]]; then
+                    log_event "phase-gap-reset" "clock ahead of network time after reboot before phase 3"
+                    echo "ERROR: Clock jump detected after reboot before phase 3." >&2
+                    exit 1
+                fi
+                if [[ "${p1_elapsed}" -lt "${p1_gap_sec}" ]]; then
+                    p1_rem=$(( (p1_gap_sec - p1_elapsed + 59) / 60 ))
+                    log_event "phase-gap-blocked" "phase 3 blocked (${p1_rem}m remaining)"
+                    send_alert "phase-gap-blocked" "Phase 3 attempted before ${PHASE_GAP_MIN}m pause elapsed (${p1_rem}m remaining)."
+                    echo "ERROR: Pause between phase 1 and phase 3 active: ${p1_rem} minute(s) remaining." >&2
+                    exit 1
+                fi
+            fi
+        fi
         ;;
     4)
         if [[ -d @@SZ_4@@ || -d /etc/blocker-adulte ]]; then
@@ -355,6 +394,14 @@ case "${phase}" in
     1)
         install -d -m 0755 "${RUNDIR}"
         date -Is > "${OPTOUT}"
+        p1_ts="$(date +%s)"
+        install -d -m 0755 /var/lib/blocker-adulte 2>/dev/null || true
+        {
+            printf 'started=%s\n' "${p1_ts}"
+            printf 'boot_id=%s\n' "$(clock_boot_id)"
+            printf 'mono=%s\n' "$(clock_mono)"
+        } > "${PHASE1_AT_FILE}"
+        chmod 0600 "${PHASE1_AT_FILE}" 2>/dev/null || true
         systemctl disable --now blocker-guard.service blocker-resolver.service blocker-selfheal.timer blocker-list-update.timer blocker-policies.path || true
         log_event "phase1-done" "watchdogs and timers stopped"
         send_alert "phase1-done" "SafeZone uninstall phase 1 completed (watchdogs and timers stopped)."

@@ -431,6 +431,21 @@ else
     fi
 fi
 
+# 9. Security events log (tamper reverts, clock jumps, partner failures, unlock attempts)
+EVENTS_LOG="/var/lib/blocker-adulte/events.log"
+if [[ -s "${EVENTS_LOG}" ]]; then
+    ev_count="$(wc -l < "${EVENTS_LOG}" | tr -d ' ')"
+    ev_recent="$(tail -n 5 "${EVENTS_LOG}" 2>/dev/null || true)"
+    if grep -qE '(tamper-revert|clock-jump|partner-lockout|partner-fail|phase-gap-blocked)' "${EVENTS_LOG}" 2>/dev/null; then
+        warn "Security events logged (${ev_count} total; sensitive activity recorded in ${EVENTS_LOG})"
+    else
+        ok "Security events log active (${ev_count} event(s) in ${EVENTS_LOG})"
+    fi
+    while IFS= read -r ev_line; do
+        [[ -n "${ev_line}" ]] && printf '    %s\n' "${ev_line}"
+    done <<< "${ev_recent}"
+fi
+
 echo
 echo "Summary: ${PASS} pass, ${WARN} warn, ${FAIL} fail"
 [[ "${FAIL}" -eq 0 ]]

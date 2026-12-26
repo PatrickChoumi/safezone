@@ -657,6 +657,78 @@ EOF
     rm -rf "${state_dir}"
 }
 
+# Lot 2: validate blocker-lockdown-user privilege separation on temporary accounts
+check_lockdown_user() {
+    local tag="$1"
+    local lockdown="${SBIN_DIR}/blocker-lockdown-user"
+    local admin_u="szvmguard" daily_u="szvmdaily"
+    local priv_grp="" orig_shadow=""
+
+    if [[ ! -x "${lockdown}" ]]; then
+        fail "${tag}: missing executable ${lockdown}"
+        return 0
+    fi
+    if ! command -v useradd >/dev/null 2>&1 || ! command -v userdel >/dev/null 2>&1 || ! command -v chpasswd >/dev/null 2>&1; then
+        echo "  [INFO] ${tag}: skipping lockdown-user VM check (useradd/userdel/chpasswd missing)"
+        return 0
+    fi
+    if getent group sudo >/dev/null 2>&1; then
+        priv_grp="sudo"
+    elif getent group wheel >/dev/null 2>&1; then
+        priv_grp="wheel"
+    else
+        echo "  [INFO] ${tag}: skipping lockdown-user VM check (no sudo/wheel group)"
+        return 0
+    fi
+
+    cleanup_lockdown_test() {
+        rm -f "/etc/sudoers.d/zz-blocker-deny-${daily_u}" "/etc/polkit-1/rules.d/49-blocker-deny-${daily_u}.rules" /var/lib/blocker-adulte/lockdown-state
+        userdel -r "${daily_u}" >/dev/null 2>&1 || true
+        userdel -r "${admin_u}" >/dev/null 2>&1 || true
+        if [[ -n "${orig_shadow}" ]]; then
+            local cur_pw
+            cur_pw="$(passwd -S root 2>/dev/null | awk '{print $2}' || true)"
+            if [[ "${orig_shadow}" != "L" && "${cur_pw}" == "L" ]]; then
+                usermod -U root >/dev/null 2>&1 || true
+            fi
+        fi
+    }
+
+    orig_shadow="$(passwd -S root 2>/dev/null | awk '{print $2}' || true)"
+    cleanup_lockdown_test
+    useradd -m -s /bin/bash -G "${priv_grp}" "${admin_u}"
+    useradd -m -s /bin/bash -G "${priv_grp}" "${daily_u}"
+    printf '%s:%s\n' "${admin_u}" "SzGuardPass-2026!" | chpasswd
+    printf '%s:%s\n' "${daily_u}" "SzDailyPass-2026!" | chpasswd
+
+    local ld_log="${LOG_DIR}/${FAMILY}-lockdown-user.log"
+    if bash "${lockdown}" "${admin_u}" "${daily_u}" >"${ld_log}" 2>&1; then
+        pass "${tag}: blocker-lockdown-user succeeded on temporary accounts"
+    else
+        cat "${ld_log}" >&2
+        fail "${tag}: blocker-lockdown-user failed"
+        cleanup_lockdown_test
+        return 0
+    fi
+    if id -nG "${daily_u}" | tr ' ' '\n' | grep -qx "${priv_grp}"; then
+        fail "${tag}: ${daily_u} still belongs to ${priv_grp} after lockdown"
+    else
+        pass "${tag}: ${daily_u} stripped from ${priv_grp}"
+    fi
+    if [[ -f "/etc/polkit-1/rules.d/49-blocker-deny-${daily_u}.rules" && -f /var/lib/blocker-adulte/lockdown-state ]]; then
+        pass "${tag}: lockdown polkit rule and state file created"
+    else
+        fail "${tag}: lockdown polkit rule or state file missing"
+    fi
+    if bash "${SBIN_DIR}/blocker-audit" >"${LOG_DIR}/${FAMILY}-audit-lockdown.log" 2>&1; then
+        pass "${tag}: blocker-audit passed with active lockdown state"
+    else
+        cat "${LOG_DIR}/${FAMILY}-audit-lockdown.log" >&2
+        fail "${tag}: blocker-audit failed with active lockdown state"
+    fi
+    cleanup_lockdown_test
+}
+
 # ---------------------------------------------------------------------------
 # Main profile loop
 # ---------------------------------------------------------------------------
@@ -665,6 +737,7 @@ uname -a
 cat /etc/os-release || true
 GUARD_LOCK_CHECKED=0
 LIST_STATUS_CHECKED=0
+LOCKDOWN_CHECKED=0
 
 for prof in "${PROFILES[@]}"; do
     inst="${INSTALLERS_DIR}/install-${FAMILY}-${prof}.sh"
@@ -757,6 +830,12 @@ for prof in "${PROFILES[@]}"; do
     if [[ "${LIST_STATUS_CHECKED}" -eq 0 ]]; then
         check_list_status_audit "${tag}"
         LIST_STATUS_CHECKED=1
+    fi
+
+    # 4a-quater. Validate blocker-lockdown-user privilege separation on temp accounts
+    if [[ "${LOCKDOWN_CHECKED}" -eq 0 ]]; then
+        check_lockdown_user "${tag}"
+        LOCKDOWN_CHECKED=1
     fi
 
     # 4b. Injected failure over the EXISTING install must restore protection

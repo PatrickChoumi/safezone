@@ -310,6 +310,14 @@ export function ConfigView({ lang, config, onChange }: ConfigViewProps) {
                   descFr: 'À activer seulement si vous ne développez pas sur cette machine.',
                   descEn: 'Enable only if you do not do web development on this machine.',
                 },
+                {
+                  checked: config.deployOpenSnitchRules,
+                  onChange: (v: boolean) => update({ deployOpenSnitchRules: v }),
+                  titleFr: 'Déployer les règles OpenSnitch (VPN, proxys, navigateurs non gérés)',
+                  titleEn: 'Deploy OpenSnitch rules (VPN, proxies, unmanaged browsers)',
+                  descFr: 'Déploie automatiquement les 4 règles dans /etc/opensnitchd/rules/ (incl. cloudflared, autossh, sshuttle et navigateurs non gérés). À éviter si vous utilisez un VPN pro.',
+                  descEn: 'Auto-deploys all 4 rules to /etc/opensnitchd/rules/ (incl. cloudflared, autossh, sshuttle & unmanaged browsers). Avoid if you rely on a work VPN.',
+                },
               ].map((row) => (
                 <label
                   key={row.titleEn}
@@ -408,6 +416,32 @@ export function ConfigView({ lang, config, onChange }: ConfigViewProps) {
                 <option value={24}>24 h</option>
                 <option value={72}>72 h</option>
                 <option value={168}>{m(lang, '7 jours (168 h)', '7 days (168 h)')}</option>
+              </select>
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
+              <div>
+                <div className="text-sm font-medium text-slate-900">
+                  {m(lang, 'Pause asymétrique entre Phase 1 et Phase 3', 'Asymmetric pause between Phase 1 and Phase 3')}
+                </div>
+                <div className="text-xs text-slate-500">
+                  {m(
+                    lang,
+                    'Empêche d’enchaîner arrêt des watchdogs (Phase 1) et suppression complète (Phase 3) dans la même minute.',
+                    'Prevents chaining watchdog stop (Phase 1) and full file removal (Phase 3) in the same minute.'
+                  )}
+                </div>
+              </div>
+              <select
+                value={config.uninstallPhaseGapMin}
+                onChange={(e) =>
+                  update({ uninstallPhaseGapMin: Number(e.target.value) as BlockerConfig['uninstallPhaseGapMin'] })
+                }
+                className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+              >
+                <option value={0}>{m(lang, 'Aucune (0 min)', 'None (0 min)')}</option>
+                <option value={15}>15 min</option>
+                <option value={60}>60 min</option>
               </select>
             </div>
 

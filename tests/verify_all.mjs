@@ -2416,6 +2416,7 @@ echo '0.0.0.0'
     ['cooling', 'BLOCKER_COOLING_OFF_HOURS="abc"\n', 'BLOCKER_COOLING_OFF_HOURS must be numeric'],
     ['cooling-max', 'BLOCKER_COOLING_OFF_HOURS="999999"\n', 'BLOCKER_COOLING_OFF_HOURS must be between 0 and 168'],
     ['webhook-http', 'BLOCKER_ALERT_WEBHOOK_URL="http://ntfy.example/topic"\n', 'BLOCKER_ALERT_WEBHOOK_URL must be empty or an https:// URL'],
+    ['phase-gap-max', 'BLOCKER_UNINSTALL_PHASE_GAP_MIN="2000"\n', 'BLOCKER_UNINSTALL_PHASE_GAP_MIN must be between 0 and 1440'],
   ];
   for (const [name, body, expected] of invalidCandidates) {
     const badSem = path.join(sbox, `bad-sem-${name}.conf`);
@@ -3417,6 +3418,12 @@ if [[ "$url" == *dm.txt ]]; then cp "${feedFile}" "$out"; else cp "${hostsFeed}"
     const strictInst = bg.buildSelfContainedInstaller(rp.applyStrictnessProfile(rp.DEFAULT_CONFIG, 'strict'), PERSONAL);
     const maxInst = bg.buildSelfContainedInstaller(rp.applyStrictnessProfile(rp.DEFAULT_CONFIG, 'maximum'), PERSONAL);
     assert(!strictInst.includes('install -m 0644 /usr/share/blocker-adulte/extras/sz-deny-unmanaged-browsers.json'), 'strict profile keeps unmanaged-browser OpenSnitch rule opt-in');
+    const strictOsInst = bg.buildSelfContainedInstaller({ ...rp.applyStrictnessProfile(rp.DEFAULT_CONFIG, 'strict'), deployOpenSnitchRules: true }, PERSONAL);
+    assert(
+      strictOsInst.includes('install -m 0644 /usr/share/blocker-adulte/extras/sz-deny-unmanaged-browsers.json') &&
+        strictOsInst.includes('sz-deny-proxies.json /etc/opensnitchd/rules/'),
+      'strict profile deploys all 4 OpenSnitch rules when deployOpenSnitchRules is enabled'
+    );
     assert(maxInst.includes('install -m 0644 /usr/share/blocker-adulte/extras/sz-deny-unmanaged-browsers.json'), 'maximum profile auto-deploys unmanaged-browser OpenSnitch rule');
     const unmgRule = gn.getOpenSnitchRuleFiles().find((f) => f.filename === 'sz-deny-unmanaged-browsers.json');
     assert(Boolean(unmgRule), 'sz-deny-unmanaged-browsers.json exists in getOpenSnitchRuleFiles()');

@@ -57,6 +57,8 @@ export interface BlockerConfig {
   listsLastUpdatedDaysAgo: number;
   dockerDetected: boolean;
   coolingOffHours: 0 | 24 | 72 | 168;
+  uninstallPhaseGapMin: 0 | 15 | 60; // optional pause between uninstall Phase 1 and Phase 3
+  deployOpenSnitchRules: boolean; // deploy all 4 OpenSnitch rules (incl. unmanaged browsers)
   partnerPasswordHash: string; // PBKDF2-SHA256 salted digest string only (never plaintext)
   alertWebhookUrl: string; // optional HTTPS webhook (ntfy/Gotify/plain POST) for tamper & unlock alerts
 }

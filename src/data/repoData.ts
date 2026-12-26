@@ -159,6 +159,8 @@ export const DEFAULT_CONFIG: BlockerConfig = {
   listsLastUpdatedDaysAgo: 0,
   dockerDetected: false,
   coolingOffHours: 72,
+  uninstallPhaseGapMin: 0,
+  deployOpenSnitchRules: false,
   partnerPasswordHash: '',
   alertWebhookUrl: '',
 };
@@ -184,6 +186,8 @@ export function applyStrictnessProfile(
       disableDevTools: false,
       blockGuestAndProfiles: true,
       coolingOffHours: 0,
+      uninstallPhaseGapMin: 0,
+      deployOpenSnitchRules: false,
     };
   }
   if (profile === 'strict') {
@@ -204,6 +208,8 @@ export function applyStrictnessProfile(
       blockGuestAndProfiles: true,
       enabledSourceIds: BLOCKLIST_SOURCES.map((s) => s.id),
       coolingOffHours: current.coolingOffHours > 0 ? current.coolingOffHours : 72,
+      uninstallPhaseGapMin: current.uninstallPhaseGapMin,
+      deployOpenSnitchRules: current.deployOpenSnitchRules,
     };
   }
   // maximum
@@ -226,6 +232,8 @@ export function applyStrictnessProfile(
     blockGuestAndProfiles: true,
     enabledSourceIds: BLOCKLIST_SOURCES.map((s) => s.id),
     coolingOffHours: 168,
+    uninstallPhaseGapMin: 15,
+    deployOpenSnitchRules: true,
   };
 }
 

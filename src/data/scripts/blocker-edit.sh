@@ -522,6 +522,12 @@ if [[ -v BLOCKER_COOLING_OFF_HOURS ]]; then
     is_uint_le "${BLOCKER_COOLING_OFF_HOURS}" 168 || \
         cfg_fail "BLOCKER_COOLING_OFF_HOURS must be between 0 and 168"
 fi
+if [[ -v BLOCKER_UNINSTALL_PHASE_GAP_MIN ]]; then
+    [[ "${BLOCKER_UNINSTALL_PHASE_GAP_MIN}" =~ ^[0-9]+$ ]] || \
+        cfg_fail "BLOCKER_UNINSTALL_PHASE_GAP_MIN must be numeric"
+    is_uint_le "${BLOCKER_UNINSTALL_PHASE_GAP_MIN}" 1440 || \
+        cfg_fail "BLOCKER_UNINSTALL_PHASE_GAP_MIN must be between 0 and 1440"
+fi
 for key in BLOCKER_PARTNER_HASH BLOCKER_PARTNER_SHA256; do
     if [[ -v "${key}" ]]; then
         val="${!key}"

@@ -85,6 +85,7 @@ export function buildBlockerConf(config: BlockerConfig): string {
     `BLOCKER_BLOCK_QUIC_GLOBAL="${config.blockQuicGlobal ? 'oui' : 'non'}"`,
     `BLOCKER_DISABLE_DEVTOOLS="${config.disableDevTools ? 'oui' : 'non'}"`,
     `BLOCKER_COOLING_OFF_HOURS="${config.coolingOffHours}"`,
+    `BLOCKER_UNINSTALL_PHASE_GAP_MIN="${config.uninstallPhaseGapMin}"`,
     `BLOCKER_PARTNER_HASH="${escapeBashDoubleQuoted(config.partnerPasswordHash)}"`,
     `BLOCKER_ALERT_WEBHOOK_URL="${escapeBashDoubleQuoted((config.alertWebhookUrl || '').trim())}"`,
     `BLOCKER_LIST_SOURCES="${escapeBashDoubleQuoted(sourceUrls.join('\n'))}"`,
