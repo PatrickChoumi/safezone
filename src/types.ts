@@ -58,6 +58,7 @@ export interface BlockerConfig {
   dockerDetected: boolean;
   coolingOffHours: 0 | 24 | 72 | 168;
   partnerPasswordHash: string; // PBKDF2-SHA256 salted digest string only (never plaintext)
+  alertWebhookUrl: string; // optional HTTPS webhook (ntfy/Gotify/plain POST) for tamper & unlock alerts
 }
 
 export interface UninstallState {

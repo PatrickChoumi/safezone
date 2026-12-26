@@ -259,14 +259,22 @@ if command -v flatpak >/dev/null 2>&1; then
     done
 fi
 
-# 5b. Unmanaged browser & Tor launcher detection (bypass risk!)
-for bin in torbrowser-launcher tor opera vivaldi vivaldi-stable librewolf waterfox zen-browser falkon midori floorp epiphany qutebrowser konqueror; do
+# 5b. Unmanaged browser, Tor launcher & extra tunnel detection (bypass risk!)
+# shellcheck disable=SC2043
+for bin in @@SZ_UNMANAGED_BROWSER_BINARIES@@; do
     if command -v "${bin}" >/dev/null 2>&1; then
         warn "Unmanaged browser/Tor binary detected: ${bin} (no policy lock; block via OpenSnitch/remove)"
     fi
 done
+# shellcheck disable=SC2043
+for bin in @@SZ_EXTRA_TUNNEL_BINARIES@@; do
+    if command -v "${bin}" >/dev/null 2>&1; then
+        warn "Circumvention/tunnel binary detected: ${bin} (block via OpenSnitch/remove if unused)"
+    fi
+done
 if command -v flatpak >/dev/null 2>&1; then
-    for app_id in org.torproject.torbrowser-launcher com.opera.Opera com.vivaldi.Vivaldi io.gitlab.librewolf-community app.zen_browser.zen net.waterfox.waterfox org.gnome.Epiphany; do
+    # shellcheck disable=SC2043
+    for app_id in @@SZ_UNMANAGED_BROWSER_FLATPAKS@@; do
         if flatpak info "${app_id}" >/dev/null 2>&1; then
             warn "Unmanaged Flatpak browser/Tor detected: ${app_id} (outside managed policies)"
         fi

@@ -8,15 +8,18 @@ BASEDIR="/var/lib/blocker-adulte/baseline"
 LOCK_CONF="${CONF}"
 [[ -r "${BASEDIR}/blocker.conf" ]] && LOCK_CONF="${BASEDIR}/blocker.conf"
 # Lock settings are authoritative only from the protected baseline/config file.
-# Never honor BLOCKER_COOLING_OFF_HOURS / BLOCKER_PARTNER_HASH from the caller's environment.
-unset BLOCKER_COOLING_OFF_HOURS BLOCKER_PARTNER_HASH BLOCKER_PARTNER_SHA256
+# Never honor BLOCKER_COOLING_OFF_HOURS / BLOCKER_PARTNER_HASH / BLOCKER_ALERT_WEBHOOK_URL from the caller's environment.
+unset BLOCKER_COOLING_OFF_HOURS BLOCKER_PARTNER_HASH BLOCKER_PARTNER_SHA256 BLOCKER_ALERT_WEBHOOK_URL
 # shellcheck source=/dev/null
 [[ -r "${LOCK_CONF}" ]] && source "${LOCK_CONF}"
 
 COOLING_HOURS="${BLOCKER_COOLING_OFF_HOURS-@@SZ_1@@}"
 [[ "${COOLING_HOURS}" =~ ^[0-9]+$ ]] || COOLING_HOURS=@@SZ_2@@
 PARTNER_HASH="${BLOCKER_PARTNER_HASH-${BLOCKER_PARTNER_SHA256-@@SZ_3@@}}"
+ALERT_WEBHOOK_URL="${BLOCKER_ALERT_WEBHOOK_URL-}"
 UNLOCK_FILE="/var/lib/blocker-adulte/unlock-request"
+PARTNER_FAIL_FILE="/var/lib/blocker-adulte/partner-auth-failures"
+EVENTS_LOG="/var/lib/blocker-adulte/events.log"
 RUNDIR="/run/blocker-adulte"
 OPTOUT="${RUNDIR}/uninstall-in-progress"
 PHASE2_FLAG="${RUNDIR}/phase2-done"
@@ -35,6 +38,102 @@ clock_boot_id() {
 
 clock_mono() {
     awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0
+}
+
+log_event() {
+    local event="$1" detail="$2" ts
+    ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"
+    install -d -m 0755 /var/lib/blocker-adulte 2>/dev/null || true
+    printf '%s [uninstall] %s: %s\n' "${ts}" "${event}" "${detail}" >> "${EVENTS_LOG}" 2>/dev/null || true
+    chmod 0600 "${EVENTS_LOG}" 2>/dev/null || true
+}
+
+send_alert() {
+    local event="$1" detail="$2" host="linux"
+    [[ "${ALERT_WEBHOOK_URL}" == https://* ]] || return 0
+    command -v curl >/dev/null 2>&1 || return 0
+    host="$(hostname 2>/dev/null || echo linux)"
+    curl -fsS --proto '=https' --max-time 4 -X POST \
+        -H "Title: SafeZone [${host}] ${event}" \
+        -d "${detail}" "${ALERT_WEBHOOK_URL}" >/dev/null 2>&1 || true
+}
+
+# Return an external UTC epoch from HTTPS Date headers when NTP is not confirmed.
+# Fails softly (empty output) when offline or when curl/date cannot parse it.
+external_clock_epoch() {
+    local ntp_sync="" hdr="" raw_date="" ext_epoch="" url
+    if command -v timedatectl >/dev/null 2>&1; then
+        ntp_sync="$(timedatectl show -p NTPSynchronized --value 2>/dev/null || true)"
+        if [[ "${ntp_sync}" == "yes" ]]; then
+            date +%s
+            return 0
+        fi
+    fi
+    command -v curl >/dev/null 2>&1 || return 1
+    for url in https://www.cloudflare.com https://www.google.com; do
+        hdr="$(curl -fsSI --proto '=https' --max-time 3 "${url}" 2>/dev/null || true)"
+        raw_date="$(printf '%s\n' "${hdr}" | awk 'BEGIN{IGNORECASE=1} /^date:/ { sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); print; exit }')"
+        if [[ -n "${raw_date}" ]]; then
+            ext_epoch="$(date -u -d "${raw_date}" +%s 2>/dev/null || true)"
+            if [[ "${ext_epoch}" =~ ^[0-9]+$ && "${ext_epoch}" -gt 1700000000 ]]; then
+                printf '%s' "${ext_epoch}"
+                return 0
+            fi
+        fi
+    done
+    return 1
+}
+
+partner_backoff_check() {
+    local now="$1" lock_until="" rem
+    [[ -f "${PARTNER_FAIL_FILE}" ]] || return 0
+    lock_until="$(unlock_field lock_until "${PARTNER_FAIL_FILE}")"
+    [[ "${lock_until}" =~ ^[0-9]+$ ]] || return 0
+    if [[ "${lock_until}" -gt $(( now + 7200 )) ]]; then
+        lock_until=$(( now + 3600 ))
+    fi
+    if [[ "${lock_until}" -gt "${now}" ]]; then
+        rem=$(( lock_until - now ))
+        log_event "partner-lockout" "blocked attempt (${rem}s remaining)"
+        echo "ERROR: Too many failed passphrase attempts. Try again in ${rem}s." >&2
+        exit 1
+    fi
+}
+
+partner_backoff_record_failure() {
+    local now="$1" count="0" delay=0 lock_until=0 tmp="${PARTNER_FAIL_FILE}.tmp.$$"
+    if [[ -f "${PARTNER_FAIL_FILE}" ]]; then
+        count="$(unlock_field count "${PARTNER_FAIL_FILE}")"
+        [[ "${count}" =~ ^[0-9]+$ ]] || count=0
+    fi
+    count=$(( count + 1 ))
+    if (( count == 3 )); then delay=30
+    elif (( count == 4 )); then delay=120
+    elif (( count == 5 )); then delay=600
+    elif (( count == 6 )); then delay=1800
+    elif (( count >= 7 )); then delay=3600
+    fi
+    if (( delay > 0 )); then
+        lock_until=$(( now + delay ))
+    fi
+    install -d -m 0755 /var/lib/blocker-adulte 2>/dev/null || true
+    {
+        printf 'count=%s\n' "${count}"
+        printf 'last=%s\n' "${now}"
+        printf 'lock_until=%s\n' "${lock_until}"
+    } > "${tmp}"
+    chmod 0600 "${tmp}" 2>/dev/null || true
+    mv -f "${tmp}" "${PARTNER_FAIL_FILE}" 2>/dev/null || rm -f "${tmp}" 2>/dev/null || true
+    local suffix=""
+    if (( delay > 0 )); then
+        suffix=" (cooldown ${delay}s)"
+    fi
+    log_event "partner-fail" "failed passphrase attempt #${count}${suffix}"
+    send_alert "partner-fail" "Failed partner passphrase attempt #${count} on blocker-uninstall${suffix}."
+}
+
+partner_backoff_clear() {
+    rm -f "${PARTNER_FAIL_FILE}" 2>/dev/null || true
 }
 
 write_unlock_request() {
@@ -56,14 +155,14 @@ verify_partner_passphrase() {
     normalized="$(printf '%s' "${input}" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
     if [[ ! "${stored}" =~ ^pbkdf2-sha256:([0-9]+):([0-9a-f]{32}):([0-9a-f]{64})$ ]]; then
         echo "ERROR: Unsupported partner hash format (salted PBKDF2-SHA256 required; regenerate the passphrase lock)." >&2
-        return 1
+        return 2
     fi
     iter="${BASH_REMATCH[1]}"
     salt="${BASH_REMATCH[2]}"
     expected="${BASH_REMATCH[3]}"
     if (( iter < 100000 || iter > 5000000 )); then
         echo "ERROR: Partner hash iteration count out of range (100000-5000000)." >&2
-        return 1
+        return 2
     fi
     pass_hex="$(printf '%s' "${normalized}" | od -An -tx1 | tr -d ' \n')"
     if command -v openssl >/dev/null 2>&1; then
@@ -74,27 +173,38 @@ verify_partner_passphrase() {
     fi
     if [[ ! "${actual}" =~ ^[0-9a-f]{64}$ ]]; then
         echo "ERROR: Neither openssl kdf nor python3 available to verify the partner passphrase." >&2
-        return 1
+        return 2
     fi
     [[ "${actual}" == "${expected}" ]]
 }
 
 check_locks() {
+    local now
+    now="$(date +%s)"
     if [[ -n "${PARTNER_HASH}" ]]; then
+        local pw="" vrc=0
+        partner_backoff_check "${now}"
         read -rsp "Partner passphrase required: " pw; echo
-        if ! verify_partner_passphrase "${pw}" "${PARTNER_HASH}"; then
-            echo "ERROR: Invalid partner passphrase." >&2
+        if verify_partner_passphrase "${pw}" "${PARTNER_HASH}"; then
+            partner_backoff_clear
+        else
+            vrc=$?
+            if [[ "${vrc}" -eq 1 ]]; then
+                partner_backoff_record_failure "${now}"
+                echo "ERROR: Invalid partner passphrase." >&2
+            fi
             exit 1
         fi
     fi
 
     if [[ "${COOLING_HOURS}" -gt 0 ]]; then
-        local now target_sec started rec_op rec_boot rec_mono elapsed remaining
-        local cur_boot cur_mono mono_elapsed drift
-        now="$(date +%s)"
+        local target_sec started rec_op rec_boot rec_mono elapsed remaining
+        local cur_boot cur_mono mono_elapsed drift ext_now=""
         target_sec=$(( COOLING_HOURS * 3600 ))
         if [[ ! -f "${UNLOCK_FILE}" ]]; then
             write_unlock_request "${now}"
+            log_event "unlock-start" "cooling-off started (${COOLING_HOURS}h)"
+            send_alert "unlock-start" "Uninstall cooling-off timer started (${COOLING_HOURS}h)."
             echo "Cooling-off timer started (${COOLING_HOURS}h)."
             local when
             when="$(date -d "@$((now + target_sec))" '+%Y-%m-%d %H:%M' 2>/dev/null || echo "epoch $((now + target_sec))")"
@@ -107,12 +217,16 @@ check_locks() {
         rec_mono="$(unlock_field mono "${UNLOCK_FILE}")"
         if [[ ! "${started}" =~ ^[0-9]+$ ]] || [[ ! "${rec_mono}" =~ ^[0-9]+$ ]] || [[ -z "${rec_boot}" ]] || [[ "${rec_op}" != "uninstall" ]]; then
             write_unlock_request "${now}"
+            log_event "clock-reset" "invalid cooling-off request reset (${COOLING_HOURS}h)"
+            send_alert "clock-reset" "Invalid uninstall cooling-off request detected and reset (${COOLING_HOURS}h)."
             echo "Invalid cooling-off request reset (${COOLING_HOURS}h)." >&2
             exit 1
         fi
         elapsed=$(( now - started ))
         if [[ "${elapsed}" -lt 0 ]]; then
             write_unlock_request "${now}"
+            log_event "clock-jump" "clock moved backwards; cooling-off reset (${COOLING_HOURS}h)"
+            send_alert "clock-jump" "Clock moved backwards during uninstall cooling-off; timer reset."
             echo "Clock moved backwards; cooling-off request reset (${COOLING_HOURS}h)." >&2
             exit 1
         fi
@@ -122,14 +236,30 @@ check_locks() {
             mono_elapsed=$(( cur_mono - rec_mono ))
             if [[ "${mono_elapsed}" -lt 0 ]]; then
                 write_unlock_request "${now}"
+                log_event "clock-jump" "monotonic clock moved backwards; reset (${COOLING_HOURS}h)"
+                send_alert "clock-jump" "Monotonic clock jump detected during uninstall cooling-off; timer reset."
                 echo "Clock moved backwards; cooling-off request reset (${COOLING_HOURS}h)." >&2
                 exit 1
             fi
             drift=$(( elapsed - mono_elapsed ))
             if [[ "${drift}" -gt 5 || "${drift}" -lt -5 ]]; then
                 write_unlock_request "${now}"
+                log_event "clock-jump" "wall/monotonic drift=${drift}s; reset (${COOLING_HOURS}h)"
+                send_alert "clock-jump" "Clock jump (${drift}s) detected during uninstall cooling-off; timer reset."
                 echo "Clock jump detected; cooling-off request reset (${COOLING_HOURS}h)." >&2
                 exit 1
+            fi
+        else
+            if ext_now="$(external_clock_epoch)"; then
+                if [[ $(( now - ext_now )) -gt 300 ]]; then
+                    write_unlock_request "${ext_now}"
+                    log_event "clock-jump-reboot" "system clock ahead of network time by $((now - ext_now))s after reboot; reset (${COOLING_HOURS}h)"
+                    send_alert "clock-jump-reboot" "System clock ahead of network time after reboot ($((now - ext_now))s); cooling-off reset."
+                    echo "Clock jump detected after reboot (system ahead of network time); cooling-off request reset (${COOLING_HOURS}h)." >&2
+                    exit 1
+                fi
+            else
+                log_event "clock-unverified-reboot" "reboot detected without external clock reference"
             fi
         fi
         if [[ "${elapsed}" -lt "${target_sec}" ]]; then
@@ -139,6 +269,8 @@ check_locks() {
         fi
         if [[ "${elapsed}" -gt $(( target_sec + 86400 )) ]]; then
             write_unlock_request "${now}"
+            log_event "unlock-expired" "24h window expired; timer restarted (${COOLING_HOURS}h)"
+            send_alert "unlock-expired" "Uninstall cooling-off window expired; timer restarted (${COOLING_HOURS}h)."
             echo "Cooling-off request expired (24h window); timer restarted (${COOLING_HOURS}h)." >&2
             exit 1
         fi
@@ -224,6 +356,8 @@ case "${phase}" in
         install -d -m 0755 "${RUNDIR}"
         date -Is > "${OPTOUT}"
         systemctl disable --now blocker-guard.service blocker-resolver.service blocker-selfheal.timer blocker-list-update.timer blocker-policies.path || true
+        log_event "phase1-done" "watchdogs and timers stopped"
+        send_alert "phase1-done" "SafeZone uninstall phase 1 completed (watchdogs and timers stopped)."
         echo "Phase 1 done (watchdogs & timers stopped)."
         ;;
     2)

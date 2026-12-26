@@ -20,6 +20,30 @@ BASEDIR="${STATEDIR}/baseline"
 OPTOUT="/run/blocker-adulte/uninstall-in-progress"
 UPGRADE_FLAG="/run/blocker-adulte/os-upgrade-in-progress"
 AUTH_FLAG="/run/blocker-adulte/config-edit-authorized"
+EVENTS_LOG="${STATEDIR}/events.log"
+
+log_event() {
+    local event="$1" detail="$2" ts
+    ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"
+    install -d -m 0755 "${STATEDIR}" 2>/dev/null || true
+    printf '%s [selfheal] %s: %s\n' "${ts}" "${event}" "${detail}" >> "${EVENTS_LOG}" 2>/dev/null || true
+    chmod 0600 "${EVENTS_LOG}" 2>/dev/null || true
+}
+
+send_alert() {
+    local event="$1" detail="$2" url="" host="linux"
+    local alert_conf="${CONF}"
+    [[ -r "${BASEDIR}/blocker.conf" ]] && alert_conf="${BASEDIR}/blocker.conf"
+    if [[ -r "${alert_conf}" ]]; then
+        url="$(awk -F= '$1 == "BLOCKER_ALERT_WEBHOOK_URL" { v=substr($0, index($0, "=")+1); gsub(/^"|"$/, "", v); print v; exit }' "${alert_conf}" 2>/dev/null || true)"
+    fi
+    [[ "${url}" == https://* ]] || return 0
+    command -v curl >/dev/null 2>&1 || return 0
+    host="$(hostname 2>/dev/null || echo linux)"
+    curl -fsS --proto '=https' --max-time 4 -X POST \
+        -H "Title: SafeZone [${host}] ${event}" \
+        -d "${detail}" "${url}" >/dev/null 2>&1 || true
+}
 
 [[ -e "${OPTOUT}" ]] && { logger -t blocker-adulte "self-heal skipped: uninstall in progress"; exit 0; }
 
@@ -52,6 +76,8 @@ if [[ ! -e "${AUTH_FLAG}" && ! -e "${UPGRADE_FLAG}" ]]; then
     if [[ -f "${BASEDIR}/blocker.conf" ]]; then
         if [[ ! -f "${CONF}" ]] || ! baseline_matches "${BASEDIR}/blocker.conf" "${CONF}" "${BASEDIR}/blocker.conf.sha256"; then
             logger -t blocker-adulte "REVERT: unauthorized change or deletion of ${CONF} detected; restoring baseline!"
+            log_event "tamper-revert" "unauthorized change or deletion of ${CONF}; restoring baseline"
+            send_alert "tamper-revert" "Unauthorized change or deletion of ${CONF} detected; baseline restored."
             install -d -m 0755 /etc/blocker-adulte
             [[ -e "${CONF}" ]] && command -v chattr >/dev/null 2>&1 && chattr -i "${CONF}" 2>/dev/null || true
             if install -m 0600 "${BASEDIR}/blocker.conf" "${CONF}"; then
@@ -68,6 +94,8 @@ if [[ ! -e "${AUTH_FLAG}" && ! -e "${UPGRADE_FLAG}" ]]; then
     if [[ -f "${BASEDIR}/50-perso.conf" ]]; then
         if [[ ! -f "${DEST}/50-perso.conf" ]] || ! baseline_matches "${BASEDIR}/50-perso.conf" "${DEST}/50-perso.conf" "${BASEDIR}/50-perso.conf.sha256"; then
             logger -t blocker-adulte "REVERT: unauthorized change or deletion of 50-perso.conf detected; restoring baseline!"
+            log_event "tamper-revert" "unauthorized change or deletion of 50-perso.conf; restoring baseline"
+            send_alert "tamper-revert" "Unauthorized change or deletion of 50-perso.conf detected; baseline restored."
             install -d -m 0755 "${DEST}"
             [[ -e "${DEST}/50-perso.conf" ]] && command -v chattr >/dev/null 2>&1 && chattr -i "${DEST}/50-perso.conf" 2>/dev/null || true
             if install -m 0644 "${BASEDIR}/50-perso.conf" "${DEST}/50-perso.conf"; then

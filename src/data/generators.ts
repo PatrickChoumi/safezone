@@ -86,6 +86,7 @@ export function buildBlockerConf(config: BlockerConfig): string {
     `BLOCKER_DISABLE_DEVTOOLS="${config.disableDevTools ? 'oui' : 'non'}"`,
     `BLOCKER_COOLING_OFF_HOURS="${config.coolingOffHours}"`,
     `BLOCKER_PARTNER_HASH="${escapeBashDoubleQuoted(config.partnerPasswordHash)}"`,
+    `BLOCKER_ALERT_WEBHOOK_URL="${escapeBashDoubleQuoted((config.alertWebhookUrl || '').trim())}"`,
     `BLOCKER_LIST_SOURCES="${escapeBashDoubleQuoted(sourceUrls.join('\n'))}"`,
   ].join('\n');
 }
@@ -701,7 +702,7 @@ export function getOpenSnitchRuleFiles(): { filename: string; content: string }[
       content: JSON.stringify(
         mkRule(
           'sz-deny-proxies',
-          '(^|/)(privoxy|shadowsocks.*|ss-local|v2ray|xray|clash|sing-box|chisel|ngrok)$',
+          '(^|/)(privoxy|shadowsocks.*|ss-local|v2ray|xray|clash|sing-box|chisel|ngrok|cloudflared|proxychains4?|autossh|sshuttle)$',
           'Block local circumvention proxies and tunneling tools'
         ),
         null,

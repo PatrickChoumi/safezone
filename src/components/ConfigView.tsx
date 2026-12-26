@@ -9,6 +9,7 @@ import {
   UPSTREAM_PRESETS,
   applyStrictnessProfile,
   derivePartnerPasswordHash,
+  isValidHttpsUrl,
   isValidPartnerPasswordHash,
   isValidUpstreamIpAddress,
   m,
@@ -469,6 +470,30 @@ export function ConfigView({ lang, config, onChange }: ConfigViewProps) {
                 </div>
               )}
               {hashFeedback && <p className="mt-1.5 text-xs text-slate-600">{hashFeedback}</p>}
+            </div>
+
+            <div className="mt-4 border-t border-slate-100 pt-4">
+              <label className="block text-sm font-medium text-slate-900">
+                {m(lang, 'Webhook d’alerte optionnel (HTTPS)', 'Optional alert webhook (HTTPS)')}
+              </label>
+              <p className="mt-0.5 text-xs text-slate-500">
+                {m(
+                  lang,
+                  'Envoie un POST HTTPS non bloquant (ex. ntfy.sh / Gotify) sur démarrage de cooling-off, échec de phrase partenaire, saut d’horloge ou altération détectée par self-heal.',
+                  'Sends a non-blocking HTTPS POST (e.g. ntfy.sh / Gotify) on cooling-off start, partner passphrase failure, clock jump, or self-heal tamper revert.'
+                )}
+              </p>
+              <input
+                type="url"
+                value={config.alertWebhookUrl}
+                onChange={(e) => update({ alertWebhookUrl: e.target.value })}
+                placeholder="https://ntfy.sh/mon-sujet-prive"
+                className={`mt-2 w-full rounded-md border px-3 py-2 font-mono text-xs focus:outline-none ${
+                  !config.alertWebhookUrl.trim() || isValidHttpsUrl(config.alertWebhookUrl.trim())
+                    ? 'border-slate-300 bg-white focus:border-slate-900'
+                    : 'border-red-400 bg-red-50/40'
+                }`}
+              />
             </div>
           </section>
 

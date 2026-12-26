@@ -160,6 +160,7 @@ export const DEFAULT_CONFIG: BlockerConfig = {
   dockerDetected: false,
   coolingOffHours: 72,
   partnerPasswordHash: '',
+  alertWebhookUrl: '',
 };
 
 export function applyStrictnessProfile(

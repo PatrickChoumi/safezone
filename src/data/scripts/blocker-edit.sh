@@ -21,20 +21,23 @@ label_blocklist() {
 
 PERSO="${STATEDIR}/blocklists/50-perso.conf"
 UNLOCK_FILE="${STATEDIR}/edit-unlock-request"
+PARTNER_FAIL_FILE="${STATEDIR}/partner-auth-failures"
+EVENTS_LOG="${STATEDIR}/events.log"
 PENDING_DIR="${STATEDIR}/pending"
 PENDING_CONF="${PENDING_DIR}/blocker.conf"
 AUTH_FLAG="/run/blocker-adulte/config-edit-authorized"
 LOCK_CONF="${CONF}"
 [[ -r "${BASEDIR}/blocker.conf" ]] && LOCK_CONF="${BASEDIR}/blocker.conf"
 # Lock settings are authoritative only from the protected baseline/config file.
-# Never honor BLOCKER_COOLING_OFF_HOURS / BLOCKER_PARTNER_HASH from the caller's environment.
-unset BLOCKER_COOLING_OFF_HOURS BLOCKER_PARTNER_HASH BLOCKER_PARTNER_SHA256
+# Never honor BLOCKER_COOLING_OFF_HOURS / BLOCKER_PARTNER_HASH / BLOCKER_ALERT_WEBHOOK_URL from the caller's environment.
+unset BLOCKER_COOLING_OFF_HOURS BLOCKER_PARTNER_HASH BLOCKER_PARTNER_SHA256 BLOCKER_ALERT_WEBHOOK_URL
 # shellcheck source=/dev/null
 [[ -r "${LOCK_CONF}" ]] && source "${LOCK_CONF}"
 
 COOLING_HOURS="${BLOCKER_COOLING_OFF_HOURS-72}"
 [[ "${COOLING_HOURS}" =~ ^[0-9]+$ ]] || COOLING_HOURS=72
 PARTNER_HASH="${BLOCKER_PARTNER_HASH-${BLOCKER_PARTNER_SHA256-}}"
+ALERT_WEBHOOK_URL="${BLOCKER_ALERT_WEBHOOK_URL-}"
 trap 'rm -f "${AUTH_FLAG}" 2>/dev/null || true' EXIT
 
 verify_partner_passphrase() {
@@ -42,14 +45,14 @@ verify_partner_passphrase() {
     normalized="$(printf '%s' "${input}" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
     if [[ ! "${stored}" =~ ^pbkdf2-sha256:([0-9]+):([0-9a-f]{32}):([0-9a-f]{64})$ ]]; then
         echo "ERROR: Unsupported partner hash format (salted PBKDF2-SHA256 required; regenerate the passphrase lock)." >&2
-        return 1
+        return 2
     fi
     iter="${BASH_REMATCH[1]}"
     salt="${BASH_REMATCH[2]}"
     expected="${BASH_REMATCH[3]}"
     if (( iter < 100000 || iter > 5000000 )); then
         echo "ERROR: Partner hash iteration count out of range (100000-5000000)." >&2
-        return 1
+        return 2
     fi
     pass_hex="$(printf '%s' "${normalized}" | od -An -tx1 | tr -d ' \n')"
     if command -v openssl >/dev/null 2>&1; then
@@ -60,9 +63,103 @@ verify_partner_passphrase() {
     fi
     if [[ ! "${actual}" =~ ^[0-9a-f]{64}$ ]]; then
         echo "ERROR: Neither openssl kdf nor python3 available to verify the partner passphrase." >&2
-        return 1
+        return 2
     fi
     [[ "${actual}" == "${expected}" ]]
+}
+
+log_event() {
+    local event="$1" detail="$2" ts
+    ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"
+    install -d -m 0755 "${STATEDIR}" 2>/dev/null || true
+    printf '%s [edit] %s: %s\n' "${ts}" "${event}" "${detail}" >> "${EVENTS_LOG}" 2>/dev/null || true
+    chmod 0600 "${EVENTS_LOG}" 2>/dev/null || true
+}
+
+send_alert() {
+    local event="$1" detail="$2" host="linux"
+    [[ "${ALERT_WEBHOOK_URL}" == https://* ]] || return 0
+    command -v curl >/dev/null 2>&1 || return 0
+    host="$(hostname 2>/dev/null || echo linux)"
+    curl -fsS --proto '=https' --max-time 4 -X POST \
+        -H "Title: SafeZone [${host}] ${event}" \
+        -d "${detail}" "${ALERT_WEBHOOK_URL}" >/dev/null 2>&1 || true
+}
+
+external_clock_epoch() {
+    local ntp_sync="" hdr="" raw_date="" ext_epoch="" url
+    if command -v timedatectl >/dev/null 2>&1; then
+        ntp_sync="$(timedatectl show -p NTPSynchronized --value 2>/dev/null || true)"
+        if [[ "${ntp_sync}" == "yes" ]]; then
+            date +%s
+            return 0
+        fi
+    fi
+    command -v curl >/dev/null 2>&1 || return 1
+    for url in https://www.cloudflare.com https://www.google.com; do
+        hdr="$(curl -fsSI --proto '=https' --max-time 3 "${url}" 2>/dev/null || true)"
+        raw_date="$(printf '%s\n' "${hdr}" | awk 'BEGIN{IGNORECASE=1} /^date:/ { sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); print; exit }')"
+        if [[ -n "${raw_date}" ]]; then
+            ext_epoch="$(date -u -d "${raw_date}" +%s 2>/dev/null || true)"
+            if [[ "${ext_epoch}" =~ ^[0-9]+$ && "${ext_epoch}" -gt 1700000000 ]]; then
+                printf '%s' "${ext_epoch}"
+                return 0
+            fi
+        fi
+    done
+    return 1
+}
+
+partner_backoff_check() {
+    local now="$1" lock_until="" rem
+    [[ -f "${PARTNER_FAIL_FILE}" ]] || return 0
+    lock_until="$(unlock_field lock_until "${PARTNER_FAIL_FILE}")"
+    [[ "${lock_until}" =~ ^[0-9]+$ ]] || return 0
+    if [[ "${lock_until}" -gt $(( now + 7200 )) ]]; then
+        lock_until=$(( now + 3600 ))
+    fi
+    if [[ "${lock_until}" -gt "${now}" ]]; then
+        rem=$(( lock_until - now ))
+        log_event "edit-partner-lockout" "blocked attempt (${rem}s remaining)"
+        echo "ERROR: Too many failed passphrase attempts. Try again in ${rem}s." >&2
+        exit 1
+    fi
+}
+
+partner_backoff_record_failure() {
+    local now="$1" count="0" delay=0 lock_until=0 tmp="${PARTNER_FAIL_FILE}.tmp.$$"
+    if [[ -f "${PARTNER_FAIL_FILE}" ]]; then
+        count="$(unlock_field count "${PARTNER_FAIL_FILE}")"
+        [[ "${count}" =~ ^[0-9]+$ ]] || count=0
+    fi
+    count=$(( count + 1 ))
+    if (( count == 3 )); then delay=30
+    elif (( count == 4 )); then delay=120
+    elif (( count == 5 )); then delay=600
+    elif (( count == 6 )); then delay=1800
+    elif (( count >= 7 )); then delay=3600
+    fi
+    if (( delay > 0 )); then
+        lock_until=$(( now + delay ))
+    fi
+    install -d -m 0755 "${STATEDIR}" 2>/dev/null || true
+    {
+        printf 'count=%s\n' "${count}"
+        printf 'last=%s\n' "${now}"
+        printf 'lock_until=%s\n' "${lock_until}"
+    } > "${tmp}"
+    chmod 0600 "${tmp}" 2>/dev/null || true
+    mv -f "${tmp}" "${PARTNER_FAIL_FILE}" 2>/dev/null || rm -f "${tmp}" 2>/dev/null || true
+    local suffix=""
+    if (( delay > 0 )); then
+        suffix=" (cooldown ${delay}s)"
+    fi
+    log_event "edit-partner-fail" "failed passphrase attempt #${count}${suffix}"
+    send_alert "edit-partner-fail" "Failed partner passphrase attempt #${count} on blocker-edit${suffix}."
+}
+
+partner_backoff_clear() {
+    rm -f "${PARTNER_FAIL_FILE}" 2>/dev/null || true
 }
 
 unlock_field() {
@@ -95,21 +192,31 @@ write_unlock_request() {
 }
 
 require_locks() {
-    local op="${1:-}" target="${2:-}" extra="${3:-}"
+    local op="${1:-}" target="${2:-}" extra="${3:-}" now
+    now="$(date +%s)"
     if [[ -n "${PARTNER_HASH}" ]]; then
+        local pw="" vrc=0
+        partner_backoff_check "${now}"
         read -rsp "Partner passphrase required: " pw; echo
-        if ! verify_partner_passphrase "${pw}" "${PARTNER_HASH}"; then
-            echo "ERROR: Invalid partner passphrase." >&2
+        if verify_partner_passphrase "${pw}" "${PARTNER_HASH}"; then
+            partner_backoff_clear
+        else
+            vrc=$?
+            if [[ "${vrc}" -eq 1 ]]; then
+                partner_backoff_record_failure "${now}"
+                echo "ERROR: Invalid partner passphrase." >&2
+            fi
             exit 1
         fi
     fi
     if [[ "${COOLING_HOURS}" -gt 0 ]]; then
-        local now target_sec started rec_op rec_target rec_extra rec_boot rec_mono elapsed remaining
-        local cur_boot cur_mono mono_elapsed drift
-        now="$(date +%s)"
+        local target_sec started rec_op rec_target rec_extra rec_boot rec_mono elapsed remaining
+        local cur_boot cur_mono mono_elapsed drift ext_now=""
         target_sec=$(( COOLING_HOURS * 3600 ))
         if [[ ! -f "${UNLOCK_FILE}" ]]; then
             write_unlock_request "${op}" "${target}" "${extra}" "${now}"
+            log_event "edit-unlock-start" "${op} ${target} (${COOLING_HOURS}h)"
+            send_alert "edit-unlock-start" "Edit cooling-off started for ${op} ${target} (${COOLING_HOURS}h)."
             echo "Edit cooling-off started (${COOLING_HOURS}h). Re-run after delay elapses."
             exit 1
         fi
@@ -121,12 +228,16 @@ require_locks() {
         rec_mono="$(unlock_field mono "${UNLOCK_FILE}")"
         if [[ ! "${started}" =~ ^[0-9]+$ ]] || [[ ! "${rec_mono}" =~ ^[0-9]+$ ]] || [[ -z "${rec_boot}" ]] || [[ "${rec_op}" != "${op}" || "${rec_target}" != "${target}" || "${rec_extra}" != "${extra}" ]]; then
             write_unlock_request "${op}" "${target}" "${extra}" "${now}"
+            log_event "edit-clock-reset" "invalid/mismatched request for ${op} ${target} (${COOLING_HOURS}h)"
+            send_alert "edit-clock-reset" "Invalid or mismatched edit cooling-off request reset for ${op} ${target}."
             echo "Invalid or mismatched cooling-off request reset (${COOLING_HOURS}h)." >&2
             exit 1
         fi
         elapsed=$(( now - started ))
         if [[ "${elapsed}" -lt 0 ]]; then
             write_unlock_request "${op}" "${target}" "${extra}" "${now}"
+            log_event "edit-clock-jump" "clock moved backwards for ${op} ${target}; reset (${COOLING_HOURS}h)"
+            send_alert "edit-clock-jump" "Clock moved backwards during edit cooling-off (${op} ${target}); timer reset."
             echo "Clock moved backwards; cooling-off request reset (${COOLING_HOURS}h)." >&2
             exit 1
         fi
@@ -136,14 +247,30 @@ require_locks() {
             mono_elapsed=$(( cur_mono - rec_mono ))
             if [[ "${mono_elapsed}" -lt 0 ]]; then
                 write_unlock_request "${op}" "${target}" "${extra}" "${now}"
+                log_event "edit-clock-jump" "monotonic clock moved backwards for ${op} ${target}; reset (${COOLING_HOURS}h)"
+                send_alert "edit-clock-jump" "Monotonic clock jump detected during edit cooling-off (${op} ${target}); timer reset."
                 echo "Clock moved backwards; cooling-off request reset (${COOLING_HOURS}h)." >&2
                 exit 1
             fi
             drift=$(( elapsed - mono_elapsed ))
             if [[ "${drift}" -gt 5 || "${drift}" -lt -5 ]]; then
                 write_unlock_request "${op}" "${target}" "${extra}" "${now}"
+                log_event "edit-clock-jump" "wall/monotonic drift=${drift}s for ${op} ${target}; reset (${COOLING_HOURS}h)"
+                send_alert "edit-clock-jump" "Clock jump (${drift}s) detected during edit cooling-off (${op} ${target}); timer reset."
                 echo "Clock jump detected; cooling-off request reset (${COOLING_HOURS}h)." >&2
                 exit 1
+            fi
+        else
+            if ext_now="$(external_clock_epoch)"; then
+                if [[ $(( now - ext_now )) -gt 300 ]]; then
+                    write_unlock_request "${op}" "${target}" "${extra}" "${ext_now}"
+                    log_event "edit-clock-jump-reboot" "system clock ahead of network time by $((now - ext_now))s after reboot for ${op} ${target}; reset (${COOLING_HOURS}h)"
+                    send_alert "edit-clock-jump-reboot" "System clock ahead of network time after reboot (${op} ${target}); cooling-off reset."
+                    echo "Clock jump detected after reboot (system ahead of network time); cooling-off request reset (${COOLING_HOURS}h)." >&2
+                    exit 1
+                fi
+            else
+                log_event "edit-clock-unverified-reboot" "reboot detected without external clock reference for ${op} ${target}"
             fi
         fi
         if [[ "${elapsed}" -lt "${target_sec}" ]]; then
@@ -153,6 +280,8 @@ require_locks() {
         fi
         if [[ "${elapsed}" -gt $(( target_sec + 86400 )) ]]; then
             write_unlock_request "${op}" "${target}" "${extra}" "${now}"
+            log_event "edit-unlock-expired" "24h window expired for ${op} ${target}; timer restarted (${COOLING_HOURS}h)"
+            send_alert "edit-unlock-expired" "Edit cooling-off window expired (${op} ${target}); timer restarted (${COOLING_HOURS}h)."
             echo "Cooling-off request expired (24h window); timer restarted (${COOLING_HOURS}h)." >&2
             exit 1
         fi
@@ -430,6 +559,12 @@ if [[ -v BLOCKER_BROWSERS ]]; then
             fi
             seen_browsers="${seen_browsers}${browser},"
         done
+    fi
+fi
+if [[ -v BLOCKER_ALERT_WEBHOOK_URL ]]; then
+    val="${BLOCKER_ALERT_WEBHOOK_URL}"
+    if [[ -n "${val}" && ! "${val}" =~ ^https://[^[:space:]]+$ ]]; then
+        cfg_fail "BLOCKER_ALERT_WEBHOOK_URL must be empty or an https:// URL"
     fi
 fi
 if [[ -v BLOCKER_LIST_MAX_BYTES ]] && ! is_uint_ge "${BLOCKER_LIST_MAX_BYTES}" 1024; then

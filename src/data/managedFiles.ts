@@ -45,6 +45,47 @@ export const MANAGED_OPENSNITCH_FILES = [
   '/etc/opensnitchd/rules/sz-deny-unmanaged-browsers.json',
 ];
 
+/** Single source of truth for unmanaged browsers & extra tunnel tools audited by blocker-audit. */
+export const UNMANAGED_BROWSER_BINARIES = [
+  'torbrowser-launcher',
+  'tor',
+  'opera',
+  'vivaldi',
+  'vivaldi-stable',
+  'librewolf',
+  'waterfox',
+  'zen-browser',
+  'falkon',
+  'midori',
+  'floorp',
+  'epiphany',
+  'qutebrowser',
+  'konqueror',
+];
+
+export const UNMANAGED_BROWSER_FLATPAKS = [
+  'org.torproject.torbrowser-launcher',
+  'com.opera.Opera',
+  'com.vivaldi.Vivaldi',
+  'io.gitlab.librewolf-community',
+  'app.zen_browser.zen',
+  'net.waterfox.waterfox',
+  'org.gnome.Epiphany',
+  'one.ablaze.floorp',
+  'org.kde.falkon',
+  'org.midori_browser.Midori',
+  'org.qutebrowser.qutebrowser',
+  'org.kde.konqueror',
+];
+
+export const EXTRA_TUNNEL_BINARIES = [
+  'cloudflared',
+  'proxychains',
+  'proxychains4',
+  'autossh',
+  'sshuttle',
+];
+
 /** Files protected with chattr +i by self-heal / installer (hosts handled separately). */
 export const MANAGED_IMMUTABLE_FILES = [
   '/etc/blocker-adulte/blocker.conf',

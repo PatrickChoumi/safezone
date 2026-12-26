@@ -1179,6 +1179,53 @@ grep -q '!ALL' "$2"
     rAfterReboot.status === 0 && rAfterReboot.stdout.includes('Phase 1 token:'),
     'uninstall accepts request after reboot within delay + 24h window'
   );
+
+  // Lot 1: reboot with system clock ahead of external network time resets cooling-off
+  {
+    const extBin = path.join(sbox, 'extbin');
+    fs.mkdirSync(extBin, { recursive: true });
+    const twoHoursAgo = new Date(Date.now() - 2 * 3600 * 1000).toUTCString();
+    writeExec(path.join(extBin, 'timedatectl'), '#!/usr/bin/env bash\necho no\n');
+    writeExec(
+      path.join(extBin, 'curl'),
+      `#!/usr/bin/env bash\nif [[ "$*" == *"-fsSI"* ]]; then printf 'HTTP/2 200\\r\\ndate: ${twoHoursAgo}\\r\\n\\r\\n'; exit 0; fi\nexit 0\n`
+    );
+    writeUnlockRecord(path.join(sbox, 'state', 'unlock-request'), {
+      started: Math.floor(Date.now() / 1000) - 25 * 3600,
+      op: 'uninstall',
+      boot_id: 'previous-boot-before-reboot',
+    });
+    const rRebootJump = spawnSync('bash', [f, '1'], {
+      input: 'partner-secret-42\n',
+      env: { ...process.env, PATH: `${extBin}:${process.env.PATH}` },
+      encoding: 'utf8',
+    });
+    assert(
+      rRebootJump.status === 1 &&
+        rRebootJump.stderr.includes('Clock jump detected after reboot') &&
+        !rRebootJump.stdout.includes('Phase 1 token'),
+      'uninstall resets cooling-off when clock is ahead of external HTTPS Date after reboot'
+    );
+    assert(
+      fs.readFileSync(path.join(sbox, 'state', 'events.log'), 'utf8').includes('clock-jump-reboot'),
+      'uninstall logs clock-jump-reboot in events.log'
+    );
+  }
+
+  // Lot 1: persistent partner passphrase failure backoff locks out on 4th attempt after 3 failures
+  {
+    fs.rmSync(path.join(sbox, 'state', 'partner-auth-failures'), { force: true });
+    for (let i = 1; i <= 3; i++) {
+      const rf = spawnSync('bash', [f, '1'], { input: 'wrong\n', encoding: 'utf8' });
+      assert(rf.status === 1 && rf.stderr.includes('Invalid partner passphrase'), `backoff failure #${i} rejected`);
+    }
+    const rLocked = spawnSync('bash', [f, '1'], { input: 'partner-secret-42\n', encoding: 'utf8' });
+    assert(
+      rLocked.status === 1 && rLocked.stderr.includes('Too many failed passphrase attempts'),
+      'uninstall locks out partner passphrase verification after 3 consecutive failures'
+    );
+    fs.rmSync(path.join(sbox, 'state', 'partner-auth-failures'), { force: true });
+  }
 }
 
 // 4.5. Partner passphrase hardening: salted slow PBKDF2, normalization, root-only config
@@ -2368,6 +2415,7 @@ echo '0.0.0.0'
     ['interval', 'BLOCKER_GUARD_INTERVAL="2"\n', 'BLOCKER_GUARD_INTERVAL must be an integer >= 5'],
     ['cooling', 'BLOCKER_COOLING_OFF_HOURS="abc"\n', 'BLOCKER_COOLING_OFF_HOURS must be numeric'],
     ['cooling-max', 'BLOCKER_COOLING_OFF_HOURS="999999"\n', 'BLOCKER_COOLING_OFF_HOURS must be between 0 and 168'],
+    ['webhook-http', 'BLOCKER_ALERT_WEBHOOK_URL="http://ntfy.example/topic"\n', 'BLOCKER_ALERT_WEBHOOK_URL must be empty or an https:// URL'],
   ];
   for (const [name, body, expected] of invalidCandidates) {
     const badSem = path.join(sbox, `bad-sem-${name}.conf`);
@@ -3372,6 +3420,17 @@ if [[ "$url" == *dm.txt ]]; then cp "${feedFile}" "$out"; else cp "${hostsFeed}"
     assert(maxInst.includes('install -m 0644 /usr/share/blocker-adulte/extras/sz-deny-unmanaged-browsers.json'), 'maximum profile auto-deploys unmanaged-browser OpenSnitch rule');
     const unmgRule = gn.getOpenSnitchRuleFiles().find((f) => f.filename === 'sz-deny-unmanaged-browsers.json');
     assert(Boolean(unmgRule), 'sz-deny-unmanaged-browsers.json exists in getOpenSnitchRuleFiles()');
+    const proxyRule = gn.getOpenSnitchRuleFiles().find((f) => f.filename === 'sz-deny-proxies.json');
+    assert(Boolean(proxyRule), 'sz-deny-proxies.json exists in getOpenSnitchRuleFiles()');
+    const proxyRx = new RegExp(JSON.parse(proxyRule.content).operator.data, 'i');
+    for (const tool of ['/usr/bin/cloudflared', '/usr/bin/proxychains', '/usr/bin/proxychains4', '/usr/bin/autossh', '/usr/bin/sshuttle']) {
+      assert(proxyRx.test(tool), `sz-deny-proxies regex blocks ${tool}`);
+    }
+    const auditSrcCheck = bg.buildAuditScript(false, 'debian');
+    for (const fp of ['one.ablaze.floorp', 'org.kde.falkon', 'org.midori_browser.Midori', 'org.qutebrowser.qutebrowser', 'org.kde.konqueror']) {
+      assert(auditSrcCheck.includes(fp), `blocker-audit checks unmanaged Flatpak ${fp}`);
+    }
+    assert(auditSrcCheck.includes('cloudflared') && auditSrcCheck.includes('sshuttle'), 'blocker-audit checks extra tunnel binaries');
     const unmgRx = new RegExp(JSON.parse(unmgRule.content).operator.data, 'i');
     for (const bad of ['/usr/bin/opera', '/usr/bin/vivaldi-stable', '/usr/bin/librewolf', '/usr/bin/waterfox', '/usr/bin/zen-browser', '/usr/bin/floorp', '/usr/bin/epiphany', '/usr/bin/qutebrowser', '/usr/bin/konqueror']) {
       assert(unmgRx.test(bad), `unmanaged-browser regex blocks ${bad}`);
