@@ -368,6 +368,7 @@ fi
 # 7. auditd status
 if [[ -e /etc/audit/rules.d/blocker-adulte.rules ]] && command -v auditctl >/dev/null 2>&1; then
     nb="$(auditctl -l 2>/dev/null | grep -c blocker-adulte || true)"
+    # shellcheck disable=SC2309 # @@SZ_1@@ is rendered as a numeric literal before execution
     if [[ "${nb}" -eq @@SZ_1@@ ]]; then
         ok "auditd watching all ${nb} blocker-adulte rules"
     elif [[ "${nb}" -gt 0 ]]; then
