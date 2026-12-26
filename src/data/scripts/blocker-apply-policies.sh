@@ -36,6 +36,7 @@ deploy() {
             logger -t blocker-adulte "ERROR: failed to install policy ${dst}" 2>/dev/null || true
             return 1
         fi
+        command -v restorecon >/dev/null 2>&1 && restorecon -F "${dst}" >/dev/null 2>&1 || true
         if [[ "${BLOCKER_ATOMIC_OS:-non}" != "oui" ]] && command -v chattr >/dev/null 2>&1; then
             chattr +i "${dst}" 2>/dev/null || true
         fi
@@ -45,7 +46,7 @@ deploy() {
 }
 
 deploy_firefox() {
-    local src="$1" dir="/etc/firefox/policies" dst="/etc/firefox/policies/policies.json" tmp=""
+    local src="$1" dir="/etc/firefox/policies" dst="/etc/firefox/policies/policies.json" tmp="" merge_notice=""
     if [[ ! -s "${src}" ]]; then
         logger -t blocker-adulte "ERROR: policy template missing or empty: ${src}" 2>/dev/null || true
         return 1
@@ -59,10 +60,13 @@ deploy_firefox() {
         return 1
     }
     if [[ -s "${dst}" ]]; then
-        if ! merge_json_policy "${src}" "${dst}" "${tmp}"; then
+        if ! merge_notice="$(merge_json_policy "${src}" "${dst}" "${tmp}")"; then
             rm -f "${tmp}"
             logger -t blocker-adulte "ERROR: failed to merge Firefox policy ${dst}" 2>/dev/null || true
             return 1
+        fi
+        if [[ "${merge_notice}" == *MALFORMED* ]]; then
+            logger -t blocker-adulte "WARN: existing Firefox policy ${dst} is malformed JSON; resetting to managed template" 2>/dev/null || true
         fi
     elif ! cp "${src}" "${tmp}"; then
         rm -f "${tmp}"
@@ -76,6 +80,7 @@ deploy_firefox() {
             logger -t blocker-adulte "ERROR: failed to install policy ${dst}" 2>/dev/null || true
             return 1
         fi
+        command -v restorecon >/dev/null 2>&1 && restorecon -F "${dst}" >/dev/null 2>&1 || true
         if [[ "${BLOCKER_ATOMIC_OS:-non}" != "oui" ]] && command -v chattr >/dev/null 2>&1; then
             chattr +i "${dst}" 2>/dev/null || true
         fi
@@ -105,28 +110,38 @@ def merge(base, over):
 
 with open(sys.argv[1], encoding='utf-8') as handle:
     template = json.load(handle)
+if not isinstance(template, dict):
+    sys.exit(2)
 existing = {}
+malformed = False
 if os.path.isfile(sys.argv[2]):
     try:
         with open(sys.argv[2], encoding='utf-8') as handle:
-            existing = json.load(handle)
+            loaded = json.load(handle)
     except Exception:
-        existing = {}
-if not isinstance(existing, dict) or not isinstance(template, dict):
-    sys.exit(2)
+        loaded = None
+    if isinstance(loaded, dict):
+        existing = loaded
+    else:
+        malformed = True
 merged = merge(existing, template)
 with open(sys.argv[3], 'w', encoding='utf-8') as handle:
     json.dump(merged, handle, indent=2)
     handle.write('\n')
+if malformed:
+    print('MALFORMED')
 __SZ_PY_EOF__
         return $?
     fi
     if command -v jq >/dev/null 2>&1; then
-        if [[ -s "${dst}" ]] && jq -e 'type == "object"' "${dst}" >/dev/null 2>&1; then
-            jq -s '.[0] * .[1]' "${dst}" "${src}" > "${out}" 2>/dev/null
-        else
-            cp "${src}" "${out}"
+        if [[ -s "${dst}" ]]; then
+            if jq -e 'type == "object"' "${dst}" >/dev/null 2>&1; then
+                jq -s '.[0] * .[1]' "${dst}" "${src}" > "${out}" 2>/dev/null
+                return $?
+            fi
+            printf 'MALFORMED'
         fi
+        cp "${src}" "${out}"
         return $?
     fi
     logger -t blocker-adulte "WARN: python3/jq unavailable; deploying Firefox policy without merging existing keys" 2>/dev/null || true

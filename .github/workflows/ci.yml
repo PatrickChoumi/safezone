@@ -67,7 +67,8 @@ jobs:
           files = sorted(glob.glob('/tmp/safezone-ci/sz-deny-*.json'))
           assert len(files) >= 4, f"Expected >=4 OpenSnitch rule files, got {len(files)}"
           for f in files:
-              obj = json.load(open(f))
+              with open(f, encoding='utf-8') as handle:
+                  obj = json.load(handle)
               re.compile(obj['operator']['data'], re.I)
               print(f"OK JSON + regex: {f}")
           PY

@@ -215,7 +215,9 @@ refresh_all_baseline() {
 }
 
 valid_domain() {
-    [[ "$1" =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*\.(xn--[a-zA-Z0-9-]+|[a-zA-Z]{2,})$ ]]
+    local d="$1"
+    (( ${#d} <= 253 )) || return 1
+    [[ "${d}" =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*\.(xn--[a-zA-Z0-9-]+|[a-zA-Z]{2,})$ ]]
 }
 
 # Validate only the BLOCKER_* keys actually present in a candidate config,
@@ -274,6 +276,11 @@ is_ip_address() {
     if [[ "$1" == *:* ]]; then is_ipv6 "$1"; else is_ipv4 "$1"; fi
 }
 
+is_unspecified_ip() {
+    [[ "$1" == "0.0.0.0" ]] && return 0
+    [[ "$1" == *:* && -z "${1//[0:]/}" ]]
+}
+
 is_uint_ge() {
     local val="$1" min="$2" trimmed
     [[ "${val}" =~ ^[0-9]+$ ]] || return 1
@@ -282,6 +289,16 @@ is_uint_ge() {
     if (( ${#trimmed} < ${#min} )); then return 1; fi
     if (( ${#trimmed} > ${#min} )); then return 0; fi
     [[ ! "${trimmed}" < "${min}" ]]
+}
+
+is_uint_le() {
+    local val="$1" max="$2" trimmed
+    [[ "${val}" =~ ^[0-9]+$ ]] || return 1
+    trimmed="${val#"${val%%[!0]*}"}"
+    trimmed="${trimmed:-0}"
+    if (( ${#trimmed} < ${#max} )); then return 0; fi
+    if (( ${#trimmed} > ${#max} )); then return 1; fi
+    [[ ! "${trimmed}" > "${max}" ]]
 }
 
 for key in \
@@ -311,12 +328,21 @@ if [[ -v BLOCKER_LOCK_HOSTS ]]; then
     esac
 fi
 if [[ -v BLOCKER_UPSTREAM_1 ]]; then
-    [[ -n "${BLOCKER_UPSTREAM_1}" ]] && is_ip_address "${BLOCKER_UPSTREAM_1}" || \
+    if [[ -z "${BLOCKER_UPSTREAM_1}" ]] || ! is_ip_address "${BLOCKER_UPSTREAM_1}"; then
         cfg_fail "BLOCKER_UPSTREAM_1 must be a valid IPv4 or IPv6 address"
+    fi
+    if is_unspecified_ip "${BLOCKER_UPSTREAM_1}"; then
+        cfg_fail "BLOCKER_UPSTREAM_1 must not be an unspecified address (0.0.0.0 or ::)"
+    fi
 fi
 if [[ -v BLOCKER_UPSTREAM_2 ]]; then
-    if [[ -n "${BLOCKER_UPSTREAM_2}" ]] && ! is_ip_address "${BLOCKER_UPSTREAM_2}"; then
-        cfg_fail "BLOCKER_UPSTREAM_2 must be empty or a valid IPv4 or IPv6 address"
+    if [[ -n "${BLOCKER_UPSTREAM_2}" ]]; then
+        if ! is_ip_address "${BLOCKER_UPSTREAM_2}"; then
+            cfg_fail "BLOCKER_UPSTREAM_2 must be empty or a valid IPv4 or IPv6 address"
+        fi
+        if is_unspecified_ip "${BLOCKER_UPSTREAM_2}"; then
+            cfg_fail "BLOCKER_UPSTREAM_2 must not be an unspecified address (0.0.0.0 or ::)"
+        fi
     fi
 fi
 if [[ -v BLOCKER_GUARD_INTERVAL ]] && ! is_uint_ge "${BLOCKER_GUARD_INTERVAL}" 5; then
@@ -325,6 +351,8 @@ fi
 if [[ -v BLOCKER_COOLING_OFF_HOURS ]]; then
     [[ "${BLOCKER_COOLING_OFF_HOURS}" =~ ^[0-9]+$ ]] || \
         cfg_fail "BLOCKER_COOLING_OFF_HOURS must be numeric"
+    is_uint_le "${BLOCKER_COOLING_OFF_HOURS}" 168 || \
+        cfg_fail "BLOCKER_COOLING_OFF_HOURS must be between 0 and 168"
 fi
 for key in BLOCKER_PARTNER_HASH BLOCKER_PARTNER_SHA256; do
     if [[ -v "${key}" ]]; then
@@ -351,8 +379,18 @@ if [[ -v BLOCKER_LIST_SOURCES ]]; then
 fi
 if [[ -v BLOCKER_BROWSERS ]]; then
     val="${BLOCKER_BROWSERS}"
-    if [[ -n "${val}" && ! "${val}" =~ ^(firefox|chrome|chromium|brave|edge)(,(firefox|chrome|chromium|brave|edge))*$ ]]; then
-        cfg_fail "BLOCKER_BROWSERS must be a comma-separated subset of firefox,chrome,chromium,brave,edge"
+    if [[ -n "${val}" ]]; then
+        if [[ ! "${val}" =~ ^(firefox|chrome|chromium|brave|edge)(,(firefox|chrome|chromium|brave|edge))*$ ]]; then
+            cfg_fail "BLOCKER_BROWSERS must be a comma-separated subset of firefox,chrome,chromium,brave,edge"
+        fi
+        seen_browsers=","
+        IFS=',' read -r -a browser_list <<< "${val}"
+        for browser in "${browser_list[@]}"; do
+            if [[ "${seen_browsers}" == *",${browser},"* ]]; then
+                cfg_fail "BLOCKER_BROWSERS must not contain duplicates (got '${val}')"
+            fi
+            seen_browsers="${seen_browsers}${browser},"
+        done
     fi
 fi
 if [[ -v BLOCKER_LIST_MAX_BYTES ]] && ! is_uint_ge "${BLOCKER_LIST_MAX_BYTES}" 1024; then
@@ -474,12 +512,23 @@ case "${cmd}" in
             if [[ "${has_backup}" -eq 1 ]]; then
                 install -m 0600 "${backup_conf}" "${CONF}" 2>/dev/null || true
                 refresh_all_baseline >/dev/null 2>&1 || true
+            else
+                rm -f "${CONF}" 2>/dev/null || true
+                if command -v chattr >/dev/null 2>&1; then
+                    [[ -e "${BASEDIR}/blocker.conf" ]] && chattr -i "${BASEDIR}/blocker.conf" 2>/dev/null || true
+                    [[ -e "${BASEDIR}/blocker.conf.sha256" ]] && chattr -i "${BASEDIR}/blocker.conf.sha256" 2>/dev/null || true
+                fi
+                rm -f "${BASEDIR}/blocker.conf" "${BASEDIR}/blocker.conf.sha256" 2>/dev/null || true
             fi
             if [[ "${BLOCKER_ATOMIC_OS:-non}" != "oui" ]] && command -v chattr >/dev/null 2>&1 && [[ -e "${CONF}" ]]; then
                 chattr +i "${CONF}" 2>/dev/null || true
             fi
             rm -f "${backup_conf}" "${AUTH_FLAG}"
-            echo "ERROR: failed to refresh baseline; previous configuration restored." >&2
+            if [[ "${has_backup}" -eq 1 ]]; then
+                echo "ERROR: failed to refresh baseline; previous configuration restored." >&2
+            else
+                echo "ERROR: failed to refresh baseline; failed configuration removed." >&2
+            fi
             exit 1
         fi
         if [[ "${BLOCKER_ATOMIC_OS:-non}" != "oui" ]] && command -v chattr >/dev/null 2>&1 && [[ -e "${CONF}" ]]; then

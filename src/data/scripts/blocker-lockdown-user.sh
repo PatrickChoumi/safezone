@@ -71,6 +71,7 @@ check_sudoers_file() {
         /^[[:space:]]*(#|$)/ { next }
         {
             line=$0
+            sub(/#.*/, "", line)
             gsub(/[(),:]/, " ", line)
             n=split(line, parts, /[[:space:]]+/)
             for (i=1; i<=n; i++) if (parts[i] == u) { print NR ": " $0; break }

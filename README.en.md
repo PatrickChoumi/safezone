@@ -137,7 +137,7 @@ Distribution specifics:
 | 3 | **Browser policies** | One independent JSON file per browser (Firefox, Chrome, Chromium, Brave, Edge), Flatpak overrides, SafeSites, VPN/proxy permissions blocked, `TorDisabled`/`BraveVPNDisabled` on Brave |
 | 4 | **Initramfs hook** | Base nftables rules loaded before the root filesystem is mounted (initramfs-tools, dracut, or mkinitcpio depending on the distribution) |
 | 5 | **Reaction to reinstallation** | systemd `path` unit `blocker-policies.path` watching the policy directories (+ 5-minute self-heal, Flatpak overrides) |
-| 6 | **Cross-monitoring** | `blocker-guard.service` and `blocker-resolver.service` watch and restart each other |
+| 6 | **Resolver watchdog** | `blocker-guard.service` watches `blocker-resolver.service` and nftables; `systemd` restarts both services on failure |
 | 7 | **Self-heal timer** | Full pass every 5 min: baseline integrity, policies, nftables, services, `chattr +i` |
 | 8 | **auditd logging** | 33 watches (34 on RHEL/Atomic) on protected files, rules, and binaries; records without blocking |
 

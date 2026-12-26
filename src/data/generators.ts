@@ -921,7 +921,7 @@ export function buildManualUninstallProcedure(config: BlockerConfig, lang: Lang)
     ...(config.osFamily === 'arch'
       ? [
           '  # Remove only the blocker-adulte token from HOOKS (never restore a stale backup file):',
-          "  sudo sed -i -E '/^HOOKS=/ { s/(^|[[:space:](])blocker-adulte([[:space:]]|\\))/\\1\\2/g; s/[[:space:]]{2,}/ /g; s/HOOKS=\\([[:space:]]+/HOOKS=(/; s/[[:space:]]+\\)/)/ }' /etc/mkinitcpio.conf",
+          "  sudo sed -i -E '/^HOOKS=\\(/ { :a; s/^(HOOKS=\\()blocker-adulte[[:space:]]*/\\1/; ta; s/^([^)]*)[[:space:]]+blocker-adulte([[:space:]]*[^)]*\\).*)$/\\1\\2/; ta; s/^(HOOKS=\\()[[:space:]]+/\\1/; :b; s/^([^)]*)[[:space:]]{2,}([^)]*\\).*)$/\\1 \\2/; tb; s/^([^)]*[^[:space:]])[[:space:]]+\\)/\\1)/ }' /etc/mkinitcpio.conf",
           '  sudo rm -f /etc/mkinitcpio.conf.avant-blocker-adulte',
         ]
       : []),

@@ -105,16 +105,23 @@ export function buildHardenedUninstallScript(config: BlockerConfig): string {
   const profile = OS_PROFILES[config.osFamily];
   const isAtomic = config.osFamily === 'atomic';
   const { libDir, shareDir, sbinDir } = getPaths(isAtomic);
+  const initramfsTool = profile.initramfsRebuild.split(' ')[0];
   const initramfsRemoval =
     config.osFamily === 'arch'
       ? `if [[ -f /etc/mkinitcpio.conf ]]; then
-            if grep -qE '^HOOKS=.*\\bblocker-adulte\\b' /etc/mkinitcpio.conf; then
+            if grep -qE '^HOOKS=\\([^)]*\\bblocker-adulte\\b' /etc/mkinitcpio.conf; then
                 command -v chattr >/dev/null 2>&1 && chattr -i /etc/mkinitcpio.conf 2>/dev/null || true
-                if ! sed -i -E '/^HOOKS=/{
-                    s/(^|[[:space:](])blocker-adulte([[:space:]]|\\))/\\1\\2/g
-                    s/[[:space:]]{2,}/ /g
-                    s/HOOKS=\\([[:space:]]+/HOOKS=(/
-                    s/[[:space:]]+\\)/)/
+                if ! sed -i -E '/^HOOKS=\\(/{
+                    :a
+                    s/^(HOOKS=\\()blocker-adulte[[:space:]]*/\\1/
+                    ta
+                    s/^([^)]*)[[:space:]]+blocker-adulte([[:space:]]*[^)]*\\).*)$/\\1\\2/
+                    ta
+                    s/^(HOOKS=\\()[[:space:]]+/\\1/
+                    :b
+                    s/^([^)]*)[[:space:]]{2,}([^)]*\\).*)$/\\1 \\2/
+                    tb
+                    s/^([^)]*[^[:space:]])[[:space:]]+\\)/\\1)/
                 }' /etc/mkinitcpio.conf; then
                     echo "[uninstall] ERROR: failed to remove blocker-adulte hook from /etc/mkinitcpio.conf" >&2
                     UNINSTALL_RC=1
@@ -122,7 +129,7 @@ export function buildHardenedUninstallScript(config: BlockerConfig): string {
             fi
         fi
         rm -f /etc/mkinitcpio.conf.avant-blocker-adulte
-        if [[ -f /etc/mkinitcpio.conf ]] && grep -qE '^HOOKS=.*\\bblocker-adulte\\b' /etc/mkinitcpio.conf; then
+        if [[ -f /etc/mkinitcpio.conf ]] && grep -qE '^HOOKS=\\([^)]*\\bblocker-adulte\\b' /etc/mkinitcpio.conf; then
             echo "[uninstall] ERROR: blocker-adulte hook still present in /etc/mkinitcpio.conf" >&2
             UNINSTALL_RC=1
         elif command -v mkinitcpio >/dev/null 2>&1; then
@@ -137,9 +144,13 @@ export function buildHardenedUninstallScript(config: BlockerConfig): string {
       ? '# On atomic OS, leave initramfs rebuild manual (rpm-ostree initramfs --disable if enabled)'
       : config.osFamily === 'alpine'
       ? '# Alpine has no dracut/initramfs generator; nothing to rebuild.'
-      : `if ! ${profile.initramfsRebuild}; then
-            echo "[uninstall] ERROR: initramfs rebuild (${profile.initramfsRebuild}) failed" >&2
-            UNINSTALL_RC=1
+      : `if command -v ${initramfsTool} >/dev/null 2>&1; then
+            if ! ${profile.initramfsRebuild}; then
+                echo "[uninstall] ERROR: initramfs rebuild (${profile.initramfsRebuild}) failed" >&2
+                UNINSTALL_RC=1
+            fi
+        else
+            echo "[uninstall] WARN: ${initramfsTool} not found; skipping initramfs rebuild" >&2
         fi`;
   return renderScript("blocker-uninstall.sh", [
     sbinDir,
@@ -247,7 +258,7 @@ run_latehook() {
 __SZ_EOF__
 ${config.mkinitcpioHook ? `if [[ -f /etc/mkinitcpio.conf ]]; then
     MKINITCPIO_CHANGED=0
-    if ! grep -qE '^HOOKS=.*\\bblocker-adulte\\b' /etc/mkinitcpio.conf; then
+    if ! grep -qE '^HOOKS=\\([^)]*\\bblocker-adulte\\b' /etc/mkinitcpio.conf; then
         cp -a /etc/mkinitcpio.conf "\${TX_STAGE}/mkinitcpio.conf.orig"
         sed -i -E 's/^(HOOKS=\\([^)]*)\\)/\\1 blocker-adulte)/' /etc/mkinitcpio.conf
         MKINITCPIO_CHANGED=1

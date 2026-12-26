@@ -156,12 +156,27 @@ export function runLiveProbes(
 
   for (const domain of legitTargets) {
     const res = evaluateDomainQuery(domain, config, personalDomains, uninstall);
+    const wronglyBlocked = res.status === 'blocked';
+    const resolverStopped = res.status === 'disabled';
+    const safesearchRedirect = res.status === 'safesearch';
     results.push({
       domain,
       category: 'legitimate',
-      outcome: res.status === 'blocked' ? 'bypassed' : 'reachable',
-      detailFr: res.status === 'blocked' ? 'BLOQUÉ À TORT' : 'accessible',
-      detailEn: res.status === 'blocked' ? 'WRONGLY BLOCKED' : 'reachable',
+      outcome: wronglyBlocked ? 'bypassed' : resolverStopped ? 'unfiltered' : 'reachable',
+      detailFr: wronglyBlocked
+        ? 'BLOQUÉ À TORT'
+        : resolverStopped
+        ? 'résolveur arrêté'
+        : safesearchRedirect
+        ? 'redirigé SafeSearch'
+        : 'accessible',
+      detailEn: wronglyBlocked
+        ? 'WRONGLY BLOCKED'
+        : resolverStopped
+        ? 'resolver stopped'
+        : safesearchRedirect
+        ? 'SafeSearch redirect'
+        : 'reachable',
       answer: res.answer,
     });
   }
@@ -669,14 +684,14 @@ export function evaluateComponents(
 
   components.push({
     id: '6',
-    labelFr: '6. Surveillance croisée',
-    labelEn: '6. Cross-monitoring',
+    labelFr: '6. Surveillance du résolveur',
+    labelEn: '6. Resolver watchdog',
     state: resolverRunning ? 'ok' : 'down',
     summaryFr: resolverRunning ? 'résolveur actif — garde non vérifiée en direct' : 'arrêtés',
     summaryEn: resolverRunning ? 'resolver running — guard not live-checked' : 'stopped',
-    detailFr: `blocker-guard ↔ blocker-resolver (${config.guardInterval}s / WatchdogSec=${Math.max(60, config.guardInterval * 3)}s)`,
-    detailEn: `blocker-guard ↔ blocker-resolver (${config.guardInterval}s / WatchdogSec=${Math.max(60, config.guardInterval * 3)}s)`,
-    recoveredBy: 'each other, 7',
+    detailFr: `blocker-guard → blocker-resolver + nftables (${config.guardInterval}s / WatchdogSec=${Math.max(60, config.guardInterval * 3)}s)`,
+    detailEn: `blocker-guard → blocker-resolver + nftables (${config.guardInterval}s / WatchdogSec=${Math.max(60, config.guardInterval * 3)}s)`,
+    recoveredBy: 'systemd, 7',
   });
 
   components.push({

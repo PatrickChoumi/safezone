@@ -333,6 +333,7 @@ if [[ -r "${LOCKDOWN_STATE}" ]]; then
                     /^[[:space:]]*(#|$)/ { next }
                     {
                         line=$0
+                        sub(/#.*/, "", line)
                         gsub(/[(),:]/, " ", line)
                         n=split(line, parts, /[[:space:]]+/)
                         for (i=1; i<=n; i++) if (parts[i] == u) { print FILENAME ":" NR; break }

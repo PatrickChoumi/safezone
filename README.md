@@ -139,7 +139,7 @@ Spécificités :
 | 3 | **Policies navigateur** | Un fichier JSON indépendant par navigateur (Firefox, Chrome, Chromium, Brave, Edge), overrides Flatpak, SafeSites, permissions VPN/proxy bloquées, `TorDisabled`/`BraveVPNDisabled` sur Brave |
 | 4 | **Hook initramfs** | Règles nftables de base chargées avant le montage de la racine (initramfs-tools, dracut ou mkinitcpio selon la distribution) |
 | 5 | **Réaction à la réinstallation** | Unité `path` systemd `blocker-policies.path` surveillant les répertoires de policies (+ self-heal toutes les 5 min, overrides Flatpak) |
-| 6 | **Surveillance croisée** | `blocker-guard.service` et `blocker-resolver.service` se surveillent et se relancent mutuellement |
+| 6 | **Surveillance du résolveur** | `blocker-guard.service` surveille `blocker-resolver.service` et nftables ; `systemd` relance les deux services en cas d’échec |
 | 7 | **Timer de self-heal** | Passe complète toutes les 5 min : intégrité baseline, policies, nftables, services, `chattr +i` |
 | 8 | **Journalisation auditd** | 33 watches (34 sur RHEL/Atomic) sur les fichiers protégés, règles et binaires ; enregistre sans bloquer |
 

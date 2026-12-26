@@ -170,9 +170,12 @@ while IFS='|' read -r fmt url; do
     url="${url#"${url%%[![:space:]]*}"}"
     url="${url%"${url##*[![:space:]]}"}"
     [[ -n "${url:-}" ]] || continue
-    [[ "${url}" == https://* ]] || continue
     SOURCE_TOTAL=$((SOURCE_TOTAL + 1))
     safe_url="$(printf '%s' "${url}" | tr -d '"\r\n')"
+    if [[ "${url}" != https://* ]]; then
+        mark_source_failed "${safe_url}" "non-https URL rejected"
+        continue
+    fi
     echo "[list-update] Fetching ${url} (${fmt})..."
     if curl -fsSL --proto '=https' --max-time "${FETCH_TIMEOUT}" --max-filesize "${MAX_BYTES}" --retry 2 "${url}" -o "${RAW}" 2>"${WORK}/curl.err"; then
         raw_size="$(wc -c < "${RAW}" | tr -d ' ')"
