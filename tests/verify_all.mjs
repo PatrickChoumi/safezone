@@ -116,6 +116,14 @@ const VM_FAMILIES = [
   { family: 'alpine', osFamily: 'alpine', experimental: true },
   { family: 'atomic', osFamily: 'atomic', experimental: true },
 ];
+// VM harness needs to exercise uninstall end-to-end without waiting 72h or a
+// phase gap. Lock enforcement (delay, phase gap, partner hash) is tested
+// separately in sandbox tests where env overrides are proven to be ignored.
+const VM_EXPORT_LOCK_OVERRIDES = {
+  coolingOffHours: 0,
+  uninstallPhaseGapMin: 0,
+  partnerPasswordHash: '',
+};
 const PERSONAL = ['reddit.com', 'x.com', 'tumblr.com'];
 
 function writeExec(filePath, content) {
@@ -4846,11 +4854,7 @@ if (exportVmDir) {
         ...rp.applyStrictnessProfile(rp.DEFAULT_CONFIG, prof),
         osFamily,
         mkinitcpioHook: osFamily === 'arch' && prof === 'maximum',
-        // VM harness needs to exercise uninstall end-to-end without waiting 72h.
-        // Lock enforcement (delay + partner hash) is tested separately in sandbox tests
-        // where env overrides are proven to be ignored.
-        coolingOffHours: 0,
-        partnerPasswordHash: '',
+        ...VM_EXPORT_LOCK_OVERRIDES,
       };
       writeExec(
         path.join(exportVmDir, `install-${fam}-${prof}.sh`),
@@ -5018,6 +5022,21 @@ if (exportVmDir) {
       `sync-scripts.mjs --check passes (${(syncCheck.stderr || syncCheck.stdout || '').trim()})`
     );
   }
+
+  const vmMaxInstaller = bg.buildSelfContainedInstaller(
+    {
+      ...rp.applyStrictnessProfile(rp.DEFAULT_CONFIG, 'maximum'),
+      osFamily: 'debian',
+      ...VM_EXPORT_LOCK_OVERRIDES,
+    },
+    PERSONAL
+  );
+  assert(
+    vmMaxInstaller.includes('BLOCKER_COOLING_OFF_HOURS="0"') &&
+      vmMaxInstaller.includes('BLOCKER_UNINSTALL_PHASE_GAP_MIN="0"') &&
+      vmMaxInstaller.includes('BLOCKER_PARTNER_HASH=""'),
+    'VM maximum installer resets cooling-off, phase gap and partner hash for end-to-end uninstall'
+  );
 
   const bundleSrc = fs.readFileSync(path.join(rootDir, 'src/data/bundleGenerator.ts'), 'utf8');
   const bundleLines = bundleSrc.split('\n').length;

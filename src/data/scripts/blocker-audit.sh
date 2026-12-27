@@ -57,11 +57,12 @@ fi
 # 0b. Unexpected blocklist files: dnsmasq loads every *.conf from conf-dir,
 # so any file outside the managed registry is an unmanaged side door.
 BLOCKLIST_DIR="/var/lib/blocker-adulte/blocklists"
+BLOCKLIST_KNOWN=" @@SZ_MANAGED_BLOCKLIST_FILES@@ "
 if [[ -d "${BLOCKLIST_DIR}" ]]; then
     for bl_file in "${BLOCKLIST_DIR}"/*.conf; do
         [[ -e "${bl_file}" ]] || continue
         bl_base="${bl_file##*/}"
-        case " @@SZ_MANAGED_BLOCKLIST_FILES@@ " in
+        case "${BLOCKLIST_KNOWN}" in
             *" ${bl_base} "*) ;;
             *) fail "UNMANAGED blocklist file present: ${bl_base} (dnsmasq loads *.conf; self-heal will quarantine it)" ;;
         esac

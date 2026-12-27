@@ -114,11 +114,12 @@ fi
 # 0b. Quarantine unexpected *.conf files in the blocklists directory.
 # dnsmasq loads every *.conf from conf-dir, so unknown files are an unmanaged
 # side door (e.g. a hand-written 99-exceptions.conf bypassing blocker-edit).
+BLOCKLIST_KNOWN=" @@SZ_MANAGED_BLOCKLIST_FILES@@ "
 blocklist_restart=0
 for bl_file in "${DEST}"/*.conf; do
     [[ -e "${bl_file}" ]] || continue
     bl_base="${bl_file##*/}"
-    case " @@SZ_MANAGED_BLOCKLIST_FILES@@ " in
+    case "${BLOCKLIST_KNOWN}" in
         *" ${bl_base} "*) continue ;;
     esac
     command -v chattr >/dev/null 2>&1 && chattr -i "${bl_file}" 2>/dev/null || true
