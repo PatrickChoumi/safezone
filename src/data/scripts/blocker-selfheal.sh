@@ -111,6 +111,30 @@ if [[ ! -e "${AUTH_FLAG}" && ! -e "${UPGRADE_FLAG}" ]]; then
     fi
 fi
 
+# 0b. Quarantine unexpected *.conf files in the blocklists directory.
+# dnsmasq loads every *.conf from conf-dir, so unknown files are an unmanaged
+# side door (e.g. a hand-written 99-exceptions.conf bypassing blocker-edit).
+blocklist_restart=0
+for bl_file in "${DEST}"/*.conf; do
+    [[ -e "${bl_file}" ]] || continue
+    bl_base="${bl_file##*/}"
+    case " @@SZ_MANAGED_BLOCKLIST_FILES@@ " in
+        *" ${bl_base} "*) continue ;;
+    esac
+    command -v chattr >/dev/null 2>&1 && chattr -i "${bl_file}" 2>/dev/null || true
+    if mv -f "${bl_file}" "${bl_file}.quarantine" 2>/dev/null; then
+        logger -t blocker-adulte "QUARANTINE: unexpected blocklist file ${bl_base} quarantined; dnsmasq must not load unmanaged rules" 2>/dev/null || true
+        log_event "blocklist-quarantine" "unexpected blocklist file ${bl_base} moved to ${bl_base}.quarantine"
+        send_alert "blocklist-quarantine" "Unexpected blocklist file ${bl_base} quarantined by self-heal."
+        blocklist_restart=1
+    else
+        logger -t blocker-adulte "ERROR: failed to quarantine unexpected blocklist file ${bl_base}" 2>/dev/null || true
+    fi
+done
+if [[ "${blocklist_restart}" -eq 1 ]]; then
+    systemctl restart blocker-resolver.service 2>/dev/null || true
+fi
+
 # shellcheck source=/dev/null
 [[ -r "${CONF}" ]] && source "${CONF}"
 

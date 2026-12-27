@@ -16,7 +16,9 @@ Silverblue/Atomic (`rpm-ostree`), Arch/Manjaro, openSUSE/SLES, and Alpine.
 > other families are covered by sandbox tests and CI syntax/config checks
 > (ShellCheck, `nft -c -f`, `dnsmasq --test`). A QEMU/KVM harness (`tests/vm/`)
 > and the `.github/workflows/vm-tests.yml` workflow are provided to replay the
-> real scenarios on official cloud images. See [Tests and CI](#tests-and-ci).
+> real scenarios on official cloud images; `alpine` and `atomic` remain
+> **experimental** there (known harness limitations, non-blocking jobs, no
+> result presented as validated). See [Tests and CI](#tests-and-ci).
 
 ---
 
@@ -26,6 +28,7 @@ Silverblue/Atomic (`rpm-ostree`), Arch/Manjaro, openSUSE/SLES, and Alpine.
 - [Language](#language)
 - [Supported distributions](#supported-distributions)
 - [The nine components](#the-nine-components)
+- [Account separation (recommended)](#account-separation-recommended)
 - [Blocklists and SafeSearch](#blocklists-and-safesearch)
 - [Installation and transactional rollback](#installation-and-transactional-rollback)
 - [Installed locations](#installed-locations)
@@ -85,8 +88,8 @@ top right).
 
 The generated Bash scripts (`install-safezone-hardened.sh`, `blocker-audit`,
 `blocker-uninstall`, `logger` journal entries) print their messages in English.
-`blocker.conf` has no `BLOCKER_LANG` setting: script language is not
-configurable at runtime.
+`blocker.conf` has no `BLOCKER_LANG` setting: the console language only drives
+the UI and is not propagated to the scripts.
 
 ---
 
@@ -96,10 +99,10 @@ configurable at runtime.
 |---|---|---|---|
 | Debian / Ubuntu / Mint | `apt` | initramfs-tools | **Verified on real hardware (Ubuntu 26.04)** + QEMU/KVM VM harness |
 | Fedora / RHEL / Rocky / Alma | `dnf` / `yum` | dracut | Sandbox tests (`verify_all.mjs`) + QEMU/KVM VM harness |
-| Silverblue 45 / Atomic | `rpm-ostree` | dracut (drop-in only) | Sandbox tests (incl. `rpm-ostree` layering) + VM harness (experimental) |
+| Silverblue 45 / Atomic | `rpm-ostree` | dracut (drop-in only) | Sandbox tests (incl. `rpm-ostree` layering) + **experimental** VM harness (known GRUB/boot failure of the harness, non-blocking) |
 | Arch / Manjaro | `pacman` | mkinitcpio | Sandbox tests (`verify_all.mjs`) + QEMU/KVM VM harness |
 | openSUSE / SLES | `zypper` | dracut | Sandbox tests (`verify_all.mjs`) + QEMU/KVM VM harness |
-| Alpine | `apk` | none | Sandbox tests + VM harness (clean OpenRC abort verified) |
+| Alpine | `apk` | none | Sandbox tests + **experimental** VM harness (known cloud image boot/SSH failure of the harness; clean OpenRC abort covered by sandbox tests, non-blocking) |
 
 Two requirements are mandatory:
 
@@ -152,8 +155,9 @@ Key points:
   configuration and the baseline: these checks make tampering visible and
   repairable, they are not a cryptographic guarantee against root.
 - **Self-heal.** It re-applies `chattr +i` on protected files and the baseline,
-  restores policies when needed, reloads nftables, and restarts inactive units
-  (except units explicitly `disabled`/`masked`). It respects the removal flag
+  restores policies when needed, quarantines any unmanaged `*.conf` in
+  `blocklists/`, reloads nftables, and restarts inactive units (except units
+  explicitly `disabled`/`masked`). It respects the removal flag
   `/run/blocker-adulte/uninstall-in-progress` and the Atomic upgrade flag
   (`/run/blocker-adulte/os-upgrade-in-progress`).
 - **`/etc/hosts`.** Its contents are never modified; only `chattr +i` is
@@ -164,6 +168,42 @@ Key points:
   kernel audit subsystem starts disabled, `auditctl -l` lists the rules without
   collecting events: add `audit=1` to the kernel command line (outside this
   tool’s scope) and check with `auditctl -s`.
+- **Default upstream resolvers (AdGuard DNS Family).** The default
+  configuration sends locally unblocked queries to `94.140.14.15` and
+  `94.140.15.16` (AdGuard DNS Family). It is a **second provider-side layer**
+  (family filter, server-side SafeSearch), but **every DNS query not blocked
+  locally is sent to these servers**: they see visited domains and the machine’s
+  IP address, and may unexpectedly block legitimate sites. For privacy, pick
+  another upstream resolver in the configuration tab (or reinstall after
+  changing it, or use `blocker-edit commit-config`).
+
+---
+
+## Account separation (recommended)
+
+SafeZone does not remove the root account: it is the recovery path (console,
+Live USB, troubleshooting), and a local filter cannot resist root access
+anyway. Root **stays available**, but the recommended posture is never to use
+it day to day:
+
+- **administrator account** (`<admin>`): member of `sudo`/`wheel`, reserved
+  for installation, updates, and legitimate changes;
+- **daily account** (`<daily>`): no `sudo`, `wheel`, `docker`, or `lxd`,
+  locked against escalation (sudoers deny drop-in + polkit deny rule);
+- **root password locked** (`passwd -l root`): root remains reachable through
+  recovery procedures when needed, but no longer via a plain `sudo` from the
+  daily account.
+
+`blocker-lockdown-user <admin> <daily>` applies this split: removes the daily
+account from privileged groups, refuses explicit sudoers rules, locks the root
+password, installs a `zz-blocker-deny-<daily>` sudoers drop-in validated by
+`visudo` and a polkit deny rule, and records state in
+`/var/lib/blocker-adulte/lockdown-state`. The installer offers it in
+interactive mode and `blocker-audit` checks the resulting state (groups,
+explicit sudoers rules, root lock).
+
+Without this separation, a simple `sudo` on the daily account is enough to
+disable SafeZone: anti-impulse locks and blocklists lose most of their effect.
 
 ---
 
@@ -220,6 +260,14 @@ The personal blocklist lives in
 `/var/lib/blocker-adulte/blocklists/50-perso.conf` and is never overwritten by
 list updates or self-heal.
 
+Only the five managed files `{00-base,01-upstream,05-safesearch,20-combined,50-perso}.conf`
+are accepted in `/var/lib/blocker-adulte/blocklists/` (central registry
+`managedFiles.ts`). dnsmasq loads every `*.conf` in that directory: any other
+file (for example a hand-written `99-exceptions.conf`) would be an unmanaged
+side door. `blocker-selfheal` moves it to `.quarantine`, logs
+`blocklist-quarantine` in `events.log`, alerts the webhook when configured, and
+restarts the resolver; `blocker-audit` reports a failure while it is present.
+
 ### Network, browser and lock options
 
 The configuration tab makes side-effecting choices explicit and shows their
@@ -250,6 +298,12 @@ that an active administrator exists, removes the daily account from `sudo`,
 access, locks the root password, adds a `zz-blocker-deny-<daily>` sudoers
 drop-in validated by `visudo`, and a polkit deny rule; the installer offers
 this account split in interactive mode and `blocker-audit` checks it.
+
+After a reboot during a cooling-off period, the clock must be checked against
+an external reference (synchronized NTP or HTTPS `Date` header): if no
+reference is available, the request is reset and the action refused
+(fail-closed). The same rule applies to the pause between uninstall Phase 1
+and Phase 3.
 
 ---
 
@@ -387,8 +441,8 @@ sudo /usr/sbin/blocker-uninstall <1|2|3|4> [TOKEN]
   nftables tables, DoT/DoH/Tor ports, policies and Flatpak overrides, unmanaged
   browsers, the NetworkManager dispatcher, privilege separation, auditd,
   `20-combined.conf` freshness, the last blocklist success date (`last
-  success`), and lost sources or failed updates. Exit code `0` only when no
-  `FAIL` is reported.
+  success`), lost sources or failed updates, and any unmanaged `*.conf` file in
+  `blocklists/`. Exit code `0` only when no `FAIL` is reported.
 - **`blocker-edit`**: adding a domain is instant and atomically refreshes the
   `50-perso.conf` baseline. Removing a domain and `commit-config` require the
   partner passphrase (if configured) and the cooling-off delay, then refresh the
@@ -415,8 +469,10 @@ sudo /usr/sbin/blocker-uninstall 1 A7K2M9   # executes phase 1
 Phases are strictly ordered (`1 → 2 → 3 → 4`) and the token is randomly drawn on
 each request then invalidated after use. If a cooling-off delay is configured,
 the first command writes `/var/lib/blocker-adulte/unlock-request` and blocks all
-phases until it expires. If a PBKDF2-SHA256 partner passphrase lock is
-configured, the passphrase is requested before each phase.
+phases until it expires: after a reboot, if the clock cannot be checked against
+an external reference (NTP or HTTPS), the request is reset and the phase is
+refused (fail-closed). If a PBKDF2-SHA256 partner passphrase lock is configured,
+the passphrase is requested before each phase.
 
 | Phase | Effect |
 |---|---|
@@ -505,23 +561,30 @@ checksum, creates a `qcow2` overlay and an ephemeral SSH key, forwards SSH via a
 local port, and collects serial/QEMU/guest logs as artifacts.
 `tests/vm/guest-test.sh` runs, for each profile:
 
-- `alpine`: verifies that the installer aborts cleanly without systemd
-  (`Alpine/OpenRC without systemd detected`) and makes no changes;
-- `atomic`: first-pass `rpm-ostree install` without a bogus rollback, VM reboot,
-  second pass after reboot;
+- `alpine` (intended scenario, **not validated in VM**: the cloud image fails
+  at boot/SSH in the harness): verifies that the installer aborts cleanly
+  without systemd (`Alpine/OpenRC without systemd detected`) and makes no
+  changes;
+- `atomic` (intended scenario, **not validated in VM**: the harness fails at
+  GRUB boot): first-pass `rpm-ostree install` without a bogus rollback, VM
+  reboot, second pass after reboot;
 - systemd families: injected rollback (an `nft` wrapper failing once on
   `nft -f`), byte-for-byte restoration check of the persistence file and
   no-leftover checks, real installation, `vm-preflight-test.sh --post`,
   `blocker-audit`, behavioural guard test with `kill -STOP` on `dnsmasq` (fresh
   `list-update-in-progress` lock ignored, lock older than 15 min repaired),
   injected list status checked through `blocker-audit` (`last success` date,
-  lost source and failed update reported without failing the audit), idempotent
-  re-install, second audit, then 4-phase uninstall with tokens and
+  lost source and failed update reported without failing the audit),
+  quarantine of an unmanaged `99-exceptions.conf` by `blocker-selfheal`,
+  idempotent re-install, second audit, then 4-phase uninstall with tokens and
   `BLOCKER_COOLING_OFF_HOURS=0`, and finally a zero-residue check.
 
 The `alpine` and `atomic` families are marked experimental
 (`continue-on-error`); the essential families (`ubuntu`, `debian`, `rhel`,
-`arch`, `suse`) are blocking. These VM tests require a runner with QEMU/KVM and
+`arch`, `suse`) are blocking. A failure of the `alpine`/`atomic` jobs does not
+indicate a SafeZone regression: these are known harness limitations (Alpine
+cloud image boot/SSH, GRUB on Silverblue) and those families are **not**
+presented as validated in VM. These VM tests require a runner with QEMU/KVM and
 network access; without `/dev/kvm`, the TCG fallback is much slower.
 
 ---
@@ -557,7 +620,8 @@ Technical limits:
   events.
 - VM tests rely on official cloud images; they do not cover every hardware
   variant or corporate firewall, and the `alpine` and `atomic` families are
-  marked experimental (TCG fallback may be used when KVM is unavailable).
+  marked experimental (TCG fallback may be used when KVM is unavailable) with
+  known harness failures: Alpine cloud image boot/SSH and GRUB on Silverblue.
 
 ---
 
@@ -567,7 +631,7 @@ Technical limits:
 |---|---|
 | No DNS resolution at all | `systemctl status blocker-resolver`, `journalctl -u blocker-resolver -n 50`, `dnsmasq --test --conf-file=/etc/dnsmasq.d/blocker-adulte.conf`, `nft list table ip blocker_adulte_nat` |
 | A protected file cannot be removed | `sudo chattr -i <file>` or use `blocker-uninstall` (phase 2) |
-| A legitimate site is blocked | Remove it from the personal list with `sudo /usr/sbin/blocker-edit remove-domain <domain>` (subject to delay/lock) or add an exception in `/var/lib/blocker-adulte/blocklists/99-exceptions.conf` then restart `blocker-resolver.service` |
+| A legitimate site is blocked | If it comes from the personal list: `sudo /usr/sbin/blocker-edit remove-domain <domain>` (subject to the partner passphrase and delay). No exception file is accepted in `blocklists/`: an unknown `*.conf` there is quarantined by self-heal and reported as a failure by `blocker-audit`. A single domain from an aggregate list cannot be removed (by design): adjust the sources via `blocker-edit commit-config` |
 | A browser ignores its policy | `about:policies` (Firefox) or `chrome://policy` (Chromium); re-run `blocker-apply-policies` |
 | Component 4 degraded on Arch | Enable `BLOCKER_MKINITCPIO_HOOK` in the console, re-export and reinstall, or add `blocker-adulte` to `HOOKS` and run `mkinitcpio -P` |
 | auditd installed but no events | Check `auditctl -s`; add `audit=1` to the kernel command line |

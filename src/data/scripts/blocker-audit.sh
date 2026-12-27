@@ -54,6 +54,20 @@ else
     fail "blocker.conf permissions are '${CONF_PERM:-missing}' (expected 600 root; partner hash must not be world-readable)"
 fi
 
+# 0b. Unexpected blocklist files: dnsmasq loads every *.conf from conf-dir,
+# so any file outside the managed registry is an unmanaged side door.
+BLOCKLIST_DIR="/var/lib/blocker-adulte/blocklists"
+if [[ -d "${BLOCKLIST_DIR}" ]]; then
+    for bl_file in "${BLOCKLIST_DIR}"/*.conf; do
+        [[ -e "${bl_file}" ]] || continue
+        bl_base="${bl_file##*/}"
+        case " @@SZ_MANAGED_BLOCKLIST_FILES@@ " in
+            *" ${bl_base} "*) ;;
+            *) fail "UNMANAGED blocklist file present: ${bl_base} (dnsmasq loads *.conf; self-heal will quarantine it)" ;;
+        esac
+    done
+fi
+
 # 1. Watchdogs & core systemd units
 for u in blocker-resolver.service blocker-guard.service blocker-selfheal.timer blocker-list-update.timer blocker-policies.path; do
     if systemctl is-active --quiet "${u}" 2>/dev/null; then
@@ -478,12 +492,13 @@ else
     fi
 fi
 
-# 9. Security events log (tamper reverts, clock jumps, partner failures, unlock attempts)
+# 9. Security events log (tamper reverts, clock jumps, unverified reboots,
+#    quarantined blocklists, partner failures, unlock attempts)
 EVENTS_LOG="/var/lib/blocker-adulte/events.log"
 if [[ -s "${EVENTS_LOG}" ]]; then
     ev_count="$(wc -l < "${EVENTS_LOG}" | tr -d ' ')"
     ev_recent="$(tail -n 5 "${EVENTS_LOG}" 2>/dev/null || true)"
-    if grep -qE '(tamper-revert|clock-jump|partner-lockout|partner-fail|phase-gap-blocked)' "${EVENTS_LOG}" 2>/dev/null; then
+    if grep -qE '(tamper-revert|clock-jump|unverified-reboot|partner-lockout|partner-fail|phase-gap-(blocked|reset)|blocklist-quarantine)' "${EVENTS_LOG}" 2>/dev/null; then
         warn "Security events logged (${ev_count} total; sensitive activity recorded in ${EVENTS_LOG})"
     else
         ok "Security events log active (${ev_count} event(s) in ${EVENTS_LOG})"

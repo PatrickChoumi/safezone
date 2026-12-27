@@ -1096,6 +1096,11 @@ grep -q '!ALL' "$2"
 {
   const sbox = path.join(tmp, 'uninst-sbox');
   fs.mkdirSync(sbox, { recursive: true });
+  // Deterministic clock reference: synchronized NTP (timedatectl reports yes)
+  const clockBin = path.join(sbox, 'clockbin');
+  fs.mkdirSync(clockBin, { recursive: true });
+  writeExec(path.join(clockBin, 'timedatectl'), '#!/usr/bin/env bash\necho yes\n');
+  const envClock = { ...process.env, PATH: `${clockBin}:${process.env.PATH}` };
   const hash = makePartnerHash('partner-secret-42');
   const cfg = { ...rp.DEFAULT_CONFIG, osFamily: 'atomic', coolingOffHours: 24, partnerPasswordHash: hash };
   const patched = bg
@@ -1106,27 +1111,27 @@ grep -q '!ALL' "$2"
     .replaceAll('/run/blocker-adulte', path.join(sbox, 'run'));
   const f = writeExec(path.join(sbox, 'uninst.sh'), patched);
 
-  let r = spawnSync('bash', [f, '1'], { input: 'wrong\n', encoding: 'utf8' });
+  let r = spawnSync('bash', [f, '1'], { input: 'wrong\n', env: envClock, encoding: 'utf8' });
   assert(r.status === 1 && r.stderr.includes('Invalid partner passphrase'), 'uninstall rejects wrong SHA-256 passphrase');
-  r = spawnSync('bash', [f, '1'], { input: 'partner-secret-42\n', encoding: 'utf8' });
+  r = spawnSync('bash', [f, '1'], { input: 'partner-secret-42\n', env: envClock, encoding: 'utf8' });
   assert(r.status === 1 && r.stdout.includes('Cooling-off timer started (24h)'), 'uninstall starts 24h cooling-off');
-  r = spawnSync('bash', [f, '1'], { input: 'partner-secret-42\n', encoding: 'utf8' });
+  r = spawnSync('bash', [f, '1'], { input: 'partner-secret-42\n', env: envClock, encoding: 'utf8' });
   assert(r.status === 1 && r.stdout.includes('Cooling-off timer active'), 'uninstall blocks retry during cooling-off');
   writeUnlockRecord(path.join(sbox, 'state', 'unlock-request'), {
     started: Math.floor(Date.now() / 1000) - 25 * 3600,
     op: 'uninstall',
   });
-  r = spawnSync('bash', [f, '1'], { input: 'partner-secret-42\n', encoding: 'utf8' });
+  r = spawnSync('bash', [f, '1'], { input: 'partner-secret-42\n', env: envClock, encoding: 'utf8' });
   const tokMatch = r.stdout.match(/Phase 1 token: ([A-Z2-9]{6})/);
   assert(r.status === 0 && Boolean(tokMatch), 'uninstall issues 6-char token after delay');
-  r = spawnSync('bash', [f, '1', 'BADTOK'], { input: 'partner-secret-42\n', encoding: 'utf8' });
+  r = spawnSync('bash', [f, '1', 'BADTOK'], { input: 'partner-secret-42\n', env: envClock, encoding: 'utf8' });
   assert(r.status === 1 && r.stderr.includes('Invalid or expired token'), 'uninstall rejects wrong token');
   const mockBin = path.join(sbox, 'bin');
   fs.mkdirSync(mockBin, { recursive: true });
   writeExec(path.join(mockBin, 'systemctl'), '#!/usr/bin/env bash\nexit 0\n');
   r = spawnSync('bash', [f, '1', tokMatch[1]], {
     input: 'partner-secret-42\n',
-    env: { ...process.env, PATH: `${mockBin}:${process.env.PATH}` },
+    env: { ...envClock, PATH: `${mockBin}:${envClock.PATH}` },
     encoding: 'utf8',
   });
   assert(r.status === 0 && r.stdout.includes('Phase 1 done'), 'uninstall executes Phase 1 with valid token');
@@ -1138,10 +1143,10 @@ grep -q '!ALL' "$2"
   fs.mkdirSync(unBase, { recursive: true });
   fs.writeFileSync(path.join(unBase, 'blocker.conf'), `BLOCKER_COOLING_OFF_HOURS="24"\nBLOCKER_PARTNER_HASH="${hash}"\n`);
   fs.writeFileSync(path.join(sbox, 'blocker.conf'), 'BLOCKER_COOLING_OFF_HOURS="0"\nBLOCKER_PARTNER_HASH=""\n');
-  const rTamperPw = spawnSync('bash', [f, '1'], { input: 'wrong\n', encoding: 'utf8' });
+  const rTamperPw = spawnSync('bash', [f, '1'], { input: 'wrong\n', env: envClock, encoding: 'utf8' });
   assert(rTamperPw.status === 1 && rTamperPw.stderr.includes('Invalid partner passphrase'), 'uninstall reads partner hash from baseline even when blocker.conf tampered');
   fs.writeFileSync(path.join(sbox, 'state', 'unlock-request'), 'not-a-timestamp');
-  const rBadUnTs = spawnSync('bash', [f, '1'], { input: 'partner-secret-42\n', encoding: 'utf8' });
+  const rBadUnTs = spawnSync('bash', [f, '1'], { input: 'partner-secret-42\n', env: envClock, encoding: 'utf8' });
   assert(rBadUnTs.status === 1 && rBadUnTs.stderr.includes('Invalid cooling-off request reset'), 'uninstall rejects and resets tampered non-numeric timestamp');
 
   // C4: uninstall request expires 24h after cooling-off window
@@ -1149,7 +1154,7 @@ grep -q '!ALL' "$2"
     started: Math.floor(Date.now() / 1000) - (24 * 3600 + 25 * 3600),
     op: 'uninstall',
   });
-  const rExpiredUn = spawnSync('bash', [f, '1'], { input: 'partner-secret-42\n', encoding: 'utf8' });
+  const rExpiredUn = spawnSync('bash', [f, '1'], { input: 'partner-secret-42\n', env: envClock, encoding: 'utf8' });
   assert(
     rExpiredUn.status === 1 && rExpiredUn.stderr.includes('expired (24h window)') && !rExpiredUn.stdout.includes('Phase 1 token'),
     'uninstall refuses a request older than delay + 24h window and restarts cooling-off'
@@ -1162,7 +1167,7 @@ grep -q '!ALL' "$2"
     boot_id: currentBootId(),
     mono: currentMono(),
   });
-  const rJumpUn = spawnSync('bash', [f, '1'], { input: 'partner-secret-42\n', encoding: 'utf8' });
+  const rJumpUn = spawnSync('bash', [f, '1'], { input: 'partner-secret-42\n', env: envClock, encoding: 'utf8' });
   assert(
     rJumpUn.status === 1 && rJumpUn.stderr.includes('Clock jump detected') && !rJumpUn.stdout.includes('Phase 1 token'),
     'uninstall detects wall-clock jump via monotonic clock and resets timer'
@@ -1174,11 +1179,43 @@ grep -q '!ALL' "$2"
     op: 'uninstall',
     boot_id: 'previous-boot-before-reboot',
   });
-  const rAfterReboot = spawnSync('bash', [f, '1'], { input: 'partner-secret-42\n', encoding: 'utf8' });
+  const rAfterReboot = spawnSync('bash', [f, '1'], { input: 'partner-secret-42\n', env: envClock, encoding: 'utf8' });
   assert(
     rAfterReboot.status === 0 && rAfterReboot.stdout.includes('Phase 1 token:'),
-    'uninstall accepts request after reboot within delay + 24h window'
+    'uninstall accepts request after reboot within delay + 24h window when NTP clock is verified'
   );
+
+  // Audit fix: reboot without any verifiable time reference must fail closed
+  {
+    const noRefBin = path.join(sbox, 'norefbin');
+    fs.mkdirSync(noRefBin, { recursive: true });
+    writeExec(path.join(noRefBin, 'timedatectl'), '#!/usr/bin/env bash\necho no\n');
+    writeExec(path.join(noRefBin, 'curl'), '#!/usr/bin/env bash\nexit 1\n');
+    writeUnlockRecord(path.join(sbox, 'state', 'unlock-request'), {
+      started: Math.floor(Date.now() / 1000) - 25 * 3600,
+      op: 'uninstall',
+      boot_id: 'previous-boot-before-reboot-unverified',
+    });
+    const rUnverified = spawnSync('bash', [f, '1'], {
+      input: 'partner-secret-42\n',
+      env: { ...process.env, PATH: `${noRefBin}:${process.env.PATH}` },
+      encoding: 'utf8',
+    });
+    assert(
+      rUnverified.status === 1 &&
+        rUnverified.stderr.includes('Reboot detected without verifiable time reference') &&
+        !rUnverified.stdout.includes('Phase 1 token'),
+      'uninstall fails closed when reboot clock cannot be verified (no NTP/HTTPS reference)'
+    );
+    const evUnverified = fs.readFileSync(path.join(sbox, 'state', 'events.log'), 'utf8');
+    assert(evUnverified.includes('clock-unverified-reboot'), 'uninstall logs clock-unverified-reboot in events.log');
+    const resetRec = fs.readFileSync(path.join(sbox, 'state', 'unlock-request'), 'utf8');
+    const resetStarted = Number((resetRec.match(/^started=(\d+)$/m) || [])[1]);
+    assert(
+      Number.isFinite(resetStarted) && Math.abs(resetStarted - Math.floor(Date.now() / 1000)) < 120,
+      'uninstall resets cooling-off request timestamp on unverified reboot'
+    );
+  }
 
   // Lot 1: reboot with system clock ahead of external network time resets cooling-off
   {
@@ -1216,15 +1253,90 @@ grep -q '!ALL' "$2"
   {
     fs.rmSync(path.join(sbox, 'state', 'partner-auth-failures'), { force: true });
     for (let i = 1; i <= 3; i++) {
-      const rf = spawnSync('bash', [f, '1'], { input: 'wrong\n', encoding: 'utf8' });
+      const rf = spawnSync('bash', [f, '1'], { input: 'wrong\n', env: envClock, encoding: 'utf8' });
       assert(rf.status === 1 && rf.stderr.includes('Invalid partner passphrase'), `backoff failure #${i} rejected`);
     }
-    const rLocked = spawnSync('bash', [f, '1'], { input: 'partner-secret-42\n', encoding: 'utf8' });
+    const rLocked = spawnSync('bash', [f, '1'], { input: 'partner-secret-42\n', env: envClock, encoding: 'utf8' });
     assert(
       rLocked.status === 1 && rLocked.stderr.includes('Too many failed passphrase attempts'),
       'uninstall locks out partner passphrase verification after 3 consecutive failures'
     );
     fs.rmSync(path.join(sbox, 'state', 'partner-auth-failures'), { force: true });
+  }
+}
+
+// 4g-bis. Phase 1 -> 3 pause fails closed when the clock cannot be verified after reboot
+{
+  const sbox = path.join(tmp, 'phasegap-sbox');
+  fs.mkdirSync(sbox, { recursive: true });
+  const confPath = path.join(sbox, 'blocker.conf');
+  const stateDir = path.join(sbox, 'state');
+  const runDir = path.join(sbox, 'run');
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.mkdirSync(runDir, { recursive: true });
+  fs.writeFileSync(confPath, 'BLOCKER_COOLING_OFF_HOURS="0"\nBLOCKER_UNINSTALL_PHASE_GAP_MIN="60"\n');
+  fs.writeFileSync(path.join(runDir, 'phase2-done'), 'done\n');
+  const f = writeExec(
+    path.join(sbox, 'uninst-gap.sh'),
+    bg
+      .buildHardenedUninstallScript({ ...rp.DEFAULT_CONFIG, coolingOffHours: 0, uninstallPhaseGapMin: 60 })
+      .replace('[[ "$(id -u)" -eq 0 ]] || { echo "Run as root (sudo)." >&2; exit 1; }', '# bypass root')
+      .replaceAll('/etc/blocker-adulte/blocker.conf', confPath)
+      .replaceAll('/var/lib/blocker-adulte', stateDir)
+      .replaceAll('/run/blocker-adulte', runDir)
+  );
+  const noRefBin = path.join(sbox, 'norefbin');
+  fs.mkdirSync(noRefBin, { recursive: true });
+  writeExec(path.join(noRefBin, 'timedatectl'), '#!/usr/bin/env bash\necho no\n');
+  writeExec(path.join(noRefBin, 'curl'), '#!/usr/bin/env bash\nexit 1\n');
+  const needed = ['awk', 'date', 'tr', 'install', 'chmod', 'rm', 'chown', 'stat', 'id'];
+  for (const tool of needed) {
+    const src = spawnSync('bash', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).stdout.trim();
+    if (!src) continue;
+    const link = path.join(noRefBin, tool);
+    if (!fs.existsSync(link)) fs.symlinkSync(src, link);
+  }
+  const envNoRef = { ...process.env, PATH: `${noRefBin}:/usr/bin:/bin` };
+
+  const now = Math.floor(Date.now() / 1000);
+  writeUnlockRecord(path.join(stateDir, 'phase1-at'), {
+    started: now - 120,
+    boot_id: 'previous-boot-before-phase3',
+    mono: 5,
+  });
+  const rNoRef = spawnSync('bash', [f, '3'], { env: envNoRef, encoding: 'utf8' });
+  assert(
+    rNoRef.status === 1 &&
+      rNoRef.stderr.includes('Reboot without verifiable time reference before phase 3') &&
+      !rNoRef.stdout.includes('Phase 3 token'),
+    'phase 1->3 pause fails closed on unverified reboot clock'
+  );
+  const p1After = fs.readFileSync(path.join(stateDir, 'phase1-at'), 'utf8');
+  assert(
+    p1After.includes(`boot_id=${currentBootId()}`) &&
+      fs.readFileSync(path.join(stateDir, 'events.log'), 'utf8').includes('phase-gap-reset'),
+    'phase 1->3 pause restarts its timer and logs phase-gap-reset after unverified reboot'
+  );
+  // Restarted pause: same boot, only 2 min elapsed out of 60 -> still blocked
+  const rStillBlocked = spawnSync('bash', [f, '3'], { env: envNoRef, encoding: 'utf8' });
+  assert(
+    rStillBlocked.status === 1 && rStillBlocked.stderr.includes('Pause between phase 1 and phase 3 active'),
+    'restarted phase 1->3 pause blocks phase 3 until the delay elapses'
+  );
+  // Same boot with elapsed pause and matching monotonic delta -> token allowed
+  fs.writeFileSync(confPath, 'BLOCKER_COOLING_OFF_HOURS="0"\nBLOCKER_UNINSTALL_PHASE_GAP_MIN="1"\n');
+  const monoNow = Number(currentMono());
+  if (monoNow > 120) {
+    writeUnlockRecord(path.join(stateDir, 'phase1-at'), {
+      started: now - 90,
+      boot_id: currentBootId(),
+      mono: monoNow - 90,
+    });
+    const rOkGap = spawnSync('bash', [f, '3'], { env: envNoRef, encoding: 'utf8' });
+    assert(
+      rOkGap.status === 0 && rOkGap.stdout.includes('Phase 3 token:'),
+      'phase 1->3 pause allows phase 3 after delay with consistent clock'
+    );
   }
 }
 
@@ -1424,6 +1536,35 @@ echo '0.0.0.0'
       !rOnline.stdout.includes('Outbound connectivity reference (1.1.1.1/80) unreachable'),
     'blocker-audit checks outbound bypasses when reference is reachable'
   );
+
+  // Audit fix: an unmanaged *.conf in blocklists/ is a FAIL (closes 99-exceptions.conf side door)
+  {
+    const blCheckDir = path.join(sbox, 'blocklists-check');
+    fs.mkdirSync(blCheckDir, { recursive: true });
+    fs.writeFileSync(path.join(blCheckDir, '50-perso.conf'), 'address=/example.com/#\n');
+    const fBl = writeExec(
+      path.join(sbox, 'audit-blocklist.sh'),
+      fs.readFileSync(fOk, 'utf8').replaceAll('/var/lib/blocker-adulte/blocklists', blCheckDir)
+    );
+    fs.writeFileSync(path.join(blCheckDir, '99-exceptions.conf'), 'address=/allowed-bypass.example/#\n');
+    const rRogue = spawnSync('bash', [fBl], {
+      env: { ...process.env, PATH: `${mockBin}:${process.env.PATH}` },
+      encoding: 'utf8',
+    });
+    assert(
+      rRogue.status === 1 && rRogue.stdout.includes('UNMANAGED blocklist file present: 99-exceptions.conf'),
+      'blocker-audit reports FAIL for an unknown *.conf in blocklists/'
+    );
+    fs.rmSync(path.join(blCheckDir, '99-exceptions.conf'));
+    const rNoRogue = spawnSync('bash', [fBl], {
+      env: { ...process.env, PATH: `${mockBin}:${process.env.PATH}` },
+      encoding: 'utf8',
+    });
+    assert(
+      rNoRogue.status === 0 && !rNoRogue.stdout.includes('UNMANAGED blocklist file'),
+      'blocker-audit passes when blocklists/ contains only managed *.conf files'
+    );
+  }
 
   // Auditd watch threshold must match the exact number of installed rules (34 or 35 with sysconfig)
   const rulesFile = path.join(sbox, 'blocker-adulte.rules');
@@ -1947,6 +2088,30 @@ if [[ "$1" == "unmask" ]]; then echo "UNMASK: $2" >> "${logFile}"; exit 0; fi
     'blocker-selfheal re-enables and restarts manually disabled resolver'
   );
   fs.rmSync(path.join(sbox, 'units-disabled'));
+
+  // Audit fix: unexpected *.conf in blocklists/ (99-exceptions.conf side door) is quarantined
+  {
+    const rogue = path.join(blDir, '99-exceptions.conf');
+    const quarantined = `${rogue}.quarantine`;
+    const eventsFile = path.join(stateDir, 'events.log');
+    fs.rmSync(quarantined, { force: true });
+    fs.rmSync(eventsFile, { force: true });
+    fs.writeFileSync(rogue, 'address=/allowed-bypass.example/#\n');
+    fs.writeFileSync(logFile, '');
+    const rQ = spawnSync('bash', [f], { env: { ...process.env, PATH: `${mockBin}:${process.env.PATH}` }, encoding: 'utf8' });
+    const qLog = fs.readFileSync(logFile, 'utf8');
+    const qEvents = fs.existsSync(eventsFile) ? fs.readFileSync(eventsFile, 'utf8') : '';
+    assert(rQ.status === 0, 'blocker-selfheal exits 0 after quarantining unexpected blocklist file');
+    assert(
+      !fs.existsSync(rogue) && fs.existsSync(quarantined) && fs.readFileSync(quarantined, 'utf8').includes('allowed-bypass.example'),
+      'blocker-selfheal quarantines 99-exceptions.conf as .quarantine'
+    );
+    assert(qLog.includes('QUARANTINE') && qEvents.includes('blocklist-quarantine'), 'blocker-selfheal logs blocklist-quarantine event');
+    assert(
+      fs.existsSync(persoPath) && fs.readFileSync(persoPath, 'utf8') === cleanPerso && !fs.existsSync(`${persoPath}.quarantine`),
+      'blocker-selfheal leaves managed 50-perso.conf untouched (quarantine only targets unknown *.conf)'
+    );
+  }
 }
 
 // 4k. blocker-edit asymmetric Plucky-style lock tests
@@ -1962,6 +2127,7 @@ if [[ "$1" == "unmask" ]]; then echo "UNMASK: $2" >> "${logFile}"; exit 0; fi
   fs.mkdirSync(blDir, { recursive: true });
   fs.mkdirSync(runDir, { recursive: true });
   writeExec(path.join(mockBin, 'systemctl'), '#!/usr/bin/env bash\nexit 0\n');
+  writeExec(path.join(mockBin, 'timedatectl'), '#!/usr/bin/env bash\necho yes\n');
 
   const hash = makePartnerHash('guard-pw-99');
   const confPath = path.join(sbox, 'blocker.conf');
@@ -2097,6 +2263,43 @@ if [[ "$1" == "unmask" ]]; then echo "UNMASK: $2" >> "${logFile}"; exit 0; fi
       fs.readFileSync(path.join(blDir, '50-perso.conf'), 'utf8').includes('address=/axb.com/#'),
     'blocker-edit detects clock jump via monotonic clock and resets timer'
   );
+
+  // Audit fix: reboot during edit cooling-off without verifiable clock fails closed
+  {
+    const noRefBin = path.join(sbox, 'norefbin');
+    fs.mkdirSync(noRefBin, { recursive: true });
+    writeExec(path.join(noRefBin, 'timedatectl'), '#!/usr/bin/env bash\necho no\n');
+    writeExec(path.join(noRefBin, 'curl'), '#!/usr/bin/env bash\nexit 1\n');
+    const noRefEnv = { ...env, PATH: `${noRefBin}:${env.PATH}` };
+    writeUnlockRecord(path.join(stateDir, 'edit-unlock-request'), {
+      started: Math.floor(Date.now() / 1000) - 25 * 3600,
+      op: 'remove-domain',
+      target: 'axb.com',
+      extra: '',
+      boot_id: 'previous-boot-edit-unverified',
+    });
+    const rEditUnverified = spawnSync('bash', [f, 'remove-domain', 'axb.com'], {
+      input: 'guard-pw-99\n',
+      env: noRefEnv,
+      encoding: 'utf8',
+    });
+    assert(
+      rEditUnverified.status === 1 &&
+        rEditUnverified.stderr.includes('Reboot detected without verifiable time reference') &&
+        fs.readFileSync(path.join(blDir, '50-perso.conf'), 'utf8').includes('address=/axb.com/#'),
+      'blocker-edit fails closed on unverified reboot clock and keeps domain blocked'
+    );
+    const editEv = fs.readFileSync(path.join(stateDir, 'events.log'), 'utf8');
+    assert(editEv.includes('edit-clock-unverified-reboot'), 'blocker-edit logs edit-clock-unverified-reboot in events.log');
+    const editReset = fs.readFileSync(path.join(stateDir, 'edit-unlock-request'), 'utf8');
+    const editStarted = Number((editReset.match(/^started=(\d+)$/m) || [])[1]);
+    assert(
+      editReset.includes(`boot_id=${currentBootId()}`) &&
+        Number.isFinite(editStarted) &&
+        Math.abs(editStarted - Math.floor(Date.now() / 1000)) < 120,
+      'blocker-edit resets edit cooling-off request on unverified reboot'
+    );
+  }
 }
 
 // 4l. NetworkManager 90-blocker-adulte dispatcher test
@@ -2360,6 +2563,7 @@ echo '0.0.0.0'
   fs.mkdirSync(mockBin, { recursive: true });
   const restartLog = path.join(sbox, 'restarts.log');
   writeExec(path.join(mockBin, 'systemctl'), `#!/usr/bin/env bash\necho "$*" >> "${restartLog}"\nexit 0\n`);
+  writeExec(path.join(mockBin, 'timedatectl'), '#!/usr/bin/env bash\necho yes\n');
   const confPath = path.join(sbox, 'blocker.conf');
   const origConf = 'BLOCKER_COOLING_OFF_HOURS="12"\nBLOCKER_PARTNER_SHA256=""\n# original\n';
   // Minimal valid config: only cooling-off + empty partner hash must be accepted.
@@ -2533,6 +2737,7 @@ if [[ "$1" == "restart" ]]; then echo "simulated restart failure" >&2; exit 1; f
 exit 0
 `
   );
+  writeExec(path.join(mockBin, 'timedatectl'), '#!/usr/bin/env bash\necho yes\n');
   const confPath = path.join(sbox, 'blocker.conf');
   const origConf = 'BLOCKER_COOLING_OFF_HOURS="12"\nBLOCKER_PARTNER_SHA256=""\n# previous\n';
   const candidate = 'BLOCKER_COOLING_OFF_HOURS="24"\nBLOCKER_PARTNER_SHA256=""\n';
@@ -4719,6 +4924,9 @@ if (exportVmDir) {
       'last success: 2026-01-02T03:04:05Z',
       'List source loss: 1/2 source(s) failed during update',
       'Last list-update failed (rejected-shrink',
+      'check_blocklist_quarantine',
+      'unexpected blocklist file quarantined by self-heal',
+      'blocklist-quarantine event missing from events.log',
     ]) {
       assert(guest.includes(marker), `guest-test.sh includes ${marker}`);
     }
@@ -4748,6 +4956,7 @@ if (exportVmDir) {
       'ovmf',
       'timeout-minutes: 90',
       'continue-on-error',
+      '[experimental, non-blocking]',
       '/dev/kvm',
       'INPUT_PROFILE',
     ]) {
@@ -4829,6 +5038,7 @@ if (exportVmDir) {
     'MANAGED_IMMUTABLE_FILES',
     'MANAGED_IMMUTABLE_FILES_WITH_HOSTS',
     'MANAGED_SNAPSHOT_STATIC_PATHS',
+    'MANAGED_BLOCKLIST_FILES',
   ]) {
     assert(managedSrc.includes(`export const ${symbol}`), `managedFiles.ts exports ${symbol}`);
   }
@@ -4855,8 +5065,13 @@ if (exportVmDir) {
     'blocker-uninstall template uses centralized managed-file placeholders'
   );
   assert(
-    selfhealTpl.includes('@@SZ_MANAGED_IMMUTABLE_FILES@@'),
-    'blocker-selfheal template uses centralized immutable-files placeholder'
+    selfhealTpl.includes('@@SZ_MANAGED_IMMUTABLE_FILES@@') &&
+      selfhealTpl.includes('@@SZ_MANAGED_BLOCKLIST_FILES@@'),
+    'blocker-selfheal template uses centralized immutable-files and blocklist-files placeholders'
+  );
+  assert(
+    auditTpl.includes('@@SZ_MANAGED_BLOCKLIST_FILES@@'),
+    'blocker-audit template uses centralized blocklist-files placeholder'
   );
   assert(
     installTpl.includes('@@SZ_MANAGED_SNAPSHOT_STATIC_PATHS@@') &&
@@ -4902,6 +5117,17 @@ if (exportVmDir) {
       renderedScripts.uninstall.includes('/etc/nftables/blocker-adulte-tunnels.nft'),
     'rendered uninstall receives centralized OpenSnitch and nftables paths'
   );
+  const expectedBlocklistRegistry = '00-base.conf 01-upstream.conf 05-safesearch.conf 20-combined.conf 50-perso.conf';
+  assert(
+    renderedScripts.selfheal.includes(expectedBlocklistRegistry) &&
+      renderedScripts.audit.includes(expectedBlocklistRegistry),
+    'rendered self-heal and audit receive the centralized managed blocklist file registry'
+  );
+  assert(
+    !gn.buildBlockerConf(rp.DEFAULT_CONFIG).includes('BLOCKER_LANG') &&
+      !bg.buildBlockerEditScript(false).includes('BLOCKER_LANG'),
+    'BLOCKER_LANG is not written to blocker.conf nor validated by blocker-edit (dead setting removed)'
+  );
 
   const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
   assert(
@@ -4941,7 +5167,16 @@ if (exportVmDir) {
     !readmeFr.includes('Baseline infalsifiable') && readmeFr.includes('tamper-evident'),
     'README FR uses tamper-evident baseline wording'
   );
+  assert(
+    !readmeFr.includes('blocklists/99-exceptions.conf') && !readmeEn.includes('blocklists/99-exceptions.conf'),
+    'README FR/EN no longer documents 99-exceptions.conf as a bypass path'
+  );
   for (const token of [
+    'AdGuard DNS Family',
+    'quarantaine',
+    'Séparation des comptes',
+    'blocklist-quarantine',
+    'fail-closed',
     'CAP_DAC_OVERRIDE',
     'CAP_LINUX_IMMUTABLE',
     'npm ci',
@@ -4962,6 +5197,11 @@ if (exportVmDir) {
     assert(readmeFr.includes(token), `README FR documents ${token}`);
   }
   for (const token of [
+    'AdGuard DNS Family',
+    'quarantine',
+    'Account separation',
+    'blocklist-quarantine',
+    'fail-closed',
     'Tamper-evident baseline',
     'CAP_DAC_OVERRIDE',
     'CAP_LINUX_IMMUTABLE',

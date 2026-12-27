@@ -451,6 +451,36 @@ EOF
     fi
 }
 
+# Unexpected *.conf files in the blocklists directory (e.g. a hand-written
+# 99-exceptions.conf) must be quarantined by blocker-selfheal.
+check_blocklist_quarantine() {
+    local tag="$1"
+    local bl_dir="/var/lib/blocker-adulte/blocklists"
+    local rogue="${bl_dir}/99-exceptions.conf"
+    local quar="${rogue}.quarantine"
+    local out="${LOG_DIR}/${FAMILY}-quarantine-selfheal.log"
+    local ev="/var/lib/blocker-adulte/events.log"
+
+    rm -f "${quar}"
+    printf 'address=/sz-quarantine-test.example/#\n' > "${rogue}"
+    if bash "${LIB_DIR}/blocker-selfheal" >"${out}" 2>&1; then
+        if [[ ! -e "${rogue}" && -e "${quar}" ]]; then
+            pass "${tag}: unexpected blocklist file quarantined by self-heal"
+        else
+            fail "${tag}: self-heal did not quarantine 99-exceptions.conf"
+        fi
+    else
+        cat "${out}" >&2
+        fail "${tag}: blocker-selfheal failed during quarantine check"
+    fi
+    if [[ -f "${ev}" ]] && grep -q 'blocklist-quarantine' "${ev}"; then
+        pass "${tag}: quarantine event logged in events.log"
+    else
+        fail "${tag}: blocklist-quarantine event missing from events.log"
+    fi
+    rm -f "${quar}"
+}
+
 check_rollback_injected() {
     local prof="$1"
     local inst="$2"
@@ -738,6 +768,7 @@ cat /etc/os-release || true
 GUARD_LOCK_CHECKED=0
 LIST_STATUS_CHECKED=0
 LOCKDOWN_CHECKED=0
+QUARANTINE_CHECKED=0
 
 for prof in "${PROFILES[@]}"; do
     inst="${INSTALLERS_DIR}/install-${FAMILY}-${prof}.sh"
@@ -836,6 +867,12 @@ for prof in "${PROFILES[@]}"; do
     if [[ "${LOCKDOWN_CHECKED}" -eq 0 ]]; then
         check_lockdown_user "${tag}"
         LOCKDOWN_CHECKED=1
+    fi
+
+    # 4a-quinquies. Unexpected blocklist *.conf must be quarantined by self-heal
+    if [[ "${QUARANTINE_CHECKED}" -eq 0 ]]; then
+        check_blocklist_quarantine "${tag}"
+        QUARANTINE_CHECKED=1
     fi
 
     # 4b. Injected failure over the EXISTING install must restore protection

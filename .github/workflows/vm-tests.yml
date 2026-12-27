@@ -95,7 +95,7 @@ jobs:
           PY
 
   vm-test:
-    name: VM test (${{ matrix.family }})
+    name: VM test (${{ matrix.family }})${{ matrix.experimental && ' [experimental, non-blocking]' || '' }}
     needs: [export, plan]
     runs-on: ubuntu-latest
     timeout-minutes: 90

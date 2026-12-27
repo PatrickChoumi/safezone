@@ -262,7 +262,11 @@ check_locks() {
                     exit 1
                 fi
             else
-                log_event "clock-unverified-reboot" "reboot detected without external clock reference"
+                write_unlock_request "${now}"
+                log_event "clock-unverified-reboot" "reboot detected without external clock reference; cooling-off reset (${COOLING_HOURS}h)"
+                send_alert "clock-unverified-reboot" "Reboot detected without verifiable time reference; uninstall cooling-off reset (${COOLING_HOURS}h)."
+                echo "Reboot detected without verifiable time reference (NTP/network unavailable); cooling-off request reset (${COOLING_HOURS}h)." >&2
+                exit 1
             fi
         fi
         if [[ "${elapsed}" -lt "${target_sec}" ]]; then
@@ -351,10 +355,25 @@ case "${phase}" in
                         echo "ERROR: Clock jump detected before phase 3." >&2
                         exit 1
                     fi
-                elif p1_ext="$(external_clock_epoch)" && [[ $(( p1_now - p1_ext )) -gt 300 ]]; then
-                    log_event "phase-gap-reset" "clock ahead of network time after reboot before phase 3"
-                    echo "ERROR: Clock jump detected after reboot before phase 3." >&2
-                    exit 1
+                else
+                    if ! p1_ext="$(external_clock_epoch)"; then
+                        {
+                            printf 'started=%s\n' "${p1_now}"
+                            printf 'boot_id=%s\n' "${p1_cur_boot}"
+                            printf 'mono=%s\n' "${p1_cur_mono}"
+                        } > "${PHASE1_AT_FILE}.tmp.$$"
+                        chmod 0600 "${PHASE1_AT_FILE}.tmp.$$" 2>/dev/null || true
+                        mv -f "${PHASE1_AT_FILE}.tmp.$$" "${PHASE1_AT_FILE}"
+                        log_event "phase-gap-reset" "reboot without external clock reference before phase 3; pause restarted"
+                        send_alert "phase-gap-reset" "Reboot without verifiable time reference before phase 3; pause restarted."
+                        echo "ERROR: Reboot without verifiable time reference before phase 3; pause restarted. Re-run after the delay." >&2
+                        exit 1
+                    fi
+                    if [[ $(( p1_now - p1_ext )) -gt 300 ]]; then
+                        log_event "phase-gap-reset" "clock ahead of network time after reboot before phase 3"
+                        echo "ERROR: Clock jump detected after reboot before phase 3." >&2
+                        exit 1
+                    fi
                 fi
                 if [[ "${p1_elapsed}" -lt "${p1_gap_sec}" ]]; then
                     p1_rem=$(( (p1_gap_sec - p1_elapsed + 59) / 60 ))

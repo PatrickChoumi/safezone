@@ -270,7 +270,11 @@ require_locks() {
                     exit 1
                 fi
             else
-                log_event "edit-clock-unverified-reboot" "reboot detected without external clock reference for ${op} ${target}"
+                write_unlock_request "${op}" "${target}" "${extra}" "${now}"
+                log_event "edit-clock-unverified-reboot" "reboot detected without external clock reference for ${op} ${target}; reset (${COOLING_HOURS}h)"
+                send_alert "edit-clock-unverified-reboot" "Reboot without verifiable time reference during edit cooling-off (${op} ${target}); timer reset (${COOLING_HOURS}h)."
+                echo "Reboot detected without verifiable time reference (NTP/network unavailable); cooling-off request reset (${COOLING_HOURS}h)." >&2
+                exit 1
             fi
         fi
         if [[ "${elapsed}" -lt "${target_sec}" ]]; then
@@ -477,12 +481,6 @@ for key in \
     fi
 done
 
-if [[ -v BLOCKER_LANG ]]; then
-    case "${BLOCKER_LANG}" in
-        auto|fr|en) ;;
-        *) cfg_fail "BLOCKER_LANG must be auto, fr or en" ;;
-    esac
-fi
 if [[ -v BLOCKER_PROFILE ]]; then
     case "${BLOCKER_PROFILE}" in
         standard|strict|maximum) ;;

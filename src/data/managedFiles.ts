@@ -38,6 +38,21 @@ export const MANAGED_UNIT_FILES = [
   '/etc/systemd/system/blocker-policies.path',
 ];
 
+/**
+ * The ONLY dnsmasq configuration files accepted in /var/lib/blocker-adulte/blocklists.
+ * dnsmasq loads every *.conf of that directory (conf-dir glob), so any other file
+ * dropped there would be an unmanaged side door (e.g. a hand-written "exceptions"
+ * file bypassing blocker-edit locks). blocker-selfheal quarantines unknown *.conf
+ * files and blocker-audit reports them; this registry is the single source of truth.
+ */
+export const MANAGED_BLOCKLIST_FILES = [
+  '00-base.conf',
+  '01-upstream.conf',
+  '05-safesearch.conf',
+  '20-combined.conf',
+  '50-perso.conf',
+];
+
 export const MANAGED_OPENSNITCH_FILES = [
   '/etc/opensnitchd/rules/sz-deny-tor-stack.json',
   '/etc/opensnitchd/rules/sz-deny-vpn-binaries.json',

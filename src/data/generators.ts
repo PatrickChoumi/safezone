@@ -65,7 +65,6 @@ export function buildBlockerConf(config: BlockerConfig): string {
 
   return [
     '# /etc/blocker-adulte/blocker.conf (SafeZone Hardened v3)',
-    `BLOCKER_LANG="${escapeBashDoubleQuoted(config.lang)}"`,
     `BLOCKER_PROFILE="${escapeBashDoubleQuoted(config.profile)}"`,
     `BLOCKER_ATOMIC_OS="${config.osFamily === 'atomic' ? 'oui' : 'non'}"`,
     `BLOCKER_MKINITCPIO_HOOK="${config.mkinitcpioHook ? 'oui' : 'non'}"`,

@@ -568,8 +568,8 @@ export const OS_PROFILES: Record<OsFamily, OsProfile> = {
     nftPersistFile: '/etc/sysconfig/nftables.conf',
     purgeCommand: 'sudo blocker-uninstall  # uses /usr/local/sbin',
     userdelCommand: 'userdel blocker-adulte 2>/dev/null || true; groupdel blocker-adulte 2>/dev/null || true',
-    testedStatusFr: 'Scripts validés en syntaxe (bash -n) · non testé sur noyau Silverblue réel',
-    testedStatusEn: 'Scripts syntax-validated (bash -n) · not tested on live Silverblue kernel',
+    testedStatusFr: 'Scripts sandbox (dont layering rpm-ostree) · harnais VM expérimental : échec GRUB/démarrage connu du harnais, non bloquant',
+    testedStatusEn: 'Sandbox scripts (incl. rpm-ostree layering) · experimental VM harness: known GRUB/boot failure of the harness, non-blocking',
     packages: [
       { role: 'dnsmasq', names: 'dnsmasq (rpm-ostree install)' },
       { role: 'nftables', names: 'nftables (pré-installé ou layered)' },
@@ -640,8 +640,8 @@ export const OS_PROFILES: Record<OsFamily, OsProfile> = {
     nftPersistFile: '/etc/nftables.conf',
     purgeCommand: 'apk del blocker-adulte',
     userdelCommand: 'deluser --system blocker-adulte 2>/dev/null || deluser blocker-adulte 2>/dev/null || true; delgroup blocker-adulte 2>/dev/null || true',
-    testedStatusFr: 'Scripts couverts par les tests sandbox (verify_all.mjs)',
-    testedStatusEn: 'Scripts covered by sandbox tests (verify_all.mjs)',
+    testedStatusFr: 'Scripts sandbox (verify_all.mjs) · harnais VM expérimental : échec démarrage/SSH de l’image cloud connu du harnais, non bloquant',
+    testedStatusEn: 'Sandbox scripts (verify_all.mjs) · experimental VM harness: known cloud image boot/SSH failure of the harness, non-blocking',
     packages: [
       { role: 'dnsmasq', names: 'dnsmasq' },
       { role: 'nftables', names: 'nftables' },

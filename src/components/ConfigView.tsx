@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Lock } from 'lucide-react';
+import { Lock, Users } from 'lucide-react';
 import type { BlockerConfig, Lang, OsFamily, StrictnessProfile } from '../types';
 import {
   OS_PROFILES,
@@ -193,6 +193,18 @@ export function ConfigView({ lang, config, onChange }: ConfigViewProps) {
               </div>
             </div>
           </section>
+
+          {/* Upstream resolver privacy note */}
+          {(config.upstream1.trim() === '94.140.14.15' ||
+            config.upstream2.trim() === '94.140.15.16') && (
+            <p className="rounded-md border border-amber-200 bg-amber-50 p-3 text-xs leading-relaxed text-amber-900">
+              {m(
+                lang,
+                'AdGuard DNS Family (94.140.14.15 / 94.140.15.16) est un second filet côté fournisseur, mais toutes les requêtes DNS non bloquées localement transitent par ces serveurs : ils voient les domaines visités et l’adresse IP de la machine, et peuvent bloquer des sites légitimes de façon inattendue. Choisissez un autre résolveur amont pour la confidentialité.',
+                'AdGuard DNS Family (94.140.14.15 / 94.140.15.16) is a provider-side second layer, but every DNS query not blocked locally is sent to these servers: they see visited domains and the machine’s IP address, and may unexpectedly block legitimate sites. Choose another upstream resolver for privacy.'
+              )}
+            </p>
+          )}
 
           {/* Network & browser hardening controls */}
           <section className="rounded-lg border border-slate-200 bg-white p-5">
@@ -400,8 +412,8 @@ export function ConfigView({ lang, config, onChange }: ConfigViewProps) {
                 <div className="text-xs text-slate-500">
                   {m(
                     lang,
-                    'Enregistre l’horodatage dans /var/lib/blocker-adulte/unlock-request avant toute phase.',
-                    'Records timestamp in /var/lib/blocker-adulte/unlock-request before allowing any phase.'
+                    'Enregistre l’horodatage dans /var/lib/blocker-adulte/unlock-request avant toute phase. Après un redémarrage, l’horloge doit être vérifiable (NTP ou HTTPS) sinon la demande est réinitialisée.',
+                    'Records timestamp in /var/lib/blocker-adulte/unlock-request before allowing any phase. After a reboot the clock must be verifiable (NTP or HTTPS), otherwise the request is reset.'
                   )}
                 </div>
               </div>
@@ -513,8 +525,8 @@ export function ConfigView({ lang, config, onChange }: ConfigViewProps) {
               <p className="mt-0.5 text-xs text-slate-500">
                 {m(
                   lang,
-                  'Envoie un POST HTTPS non bloquant (ex. ntfy.sh / Gotify) sur démarrage de cooling-off, échec de phrase partenaire, saut d’horloge ou altération détectée par self-heal.',
-                  'Sends a non-blocking HTTPS POST (e.g. ntfy.sh / Gotify) on cooling-off start, partner passphrase failure, clock jump, or self-heal tamper revert.'
+                  'Envoie un POST HTTPS non bloquant (ex. ntfy.sh / Gotify) sur démarrage de cooling-off, échec de phrase partenaire, saut d’horloge, altération ou fichier de blocklist non géré détecté par self-heal.',
+                  'Sends a non-blocking HTTPS POST (e.g. ntfy.sh / Gotify) on cooling-off start, partner passphrase failure, clock jump, tamper revert, or unmanaged blocklist file detected by self-heal.'
                 )}
               </p>
               <input
@@ -529,6 +541,33 @@ export function ConfigView({ lang, config, onChange }: ConfigViewProps) {
                 }`}
               />
             </div>
+          </section>
+
+          {/* Two-account separation (static guidance; lockdown state lives on the machine) */}
+          <section className="rounded-lg border border-slate-200 bg-white p-5">
+            <div className="flex items-center gap-2">
+              <Users className="h-4 w-4 text-slate-700" />
+              <h2 className="text-base font-semibold text-slate-900">
+                {m(lang, 'Séparation des comptes (recommandée)', 'Account separation (recommended)')}
+              </h2>
+            </div>
+            <p className="mt-2 text-xs leading-relaxed text-slate-600">
+              {m(
+                lang,
+                'Le compte root reste en place comme soupape de récupération : SafeZone ne le supprime pas. La posture recommandée est un compte administrateur (sudo) distinct du compte quotidien, ce dernier sans sudo/wheel/docker/lxd, avec mot de passe root verrouillé. Un simple sudo sur le compte quotidien suffirait sinon à désactiver tout le filtrage.',
+                'Root stays in place as the recovery path: SafeZone does not remove it. The recommended posture is a dedicated administrator account (sudo) separate from the daily account, with the daily account stripped of sudo/wheel/docker/lxd and the root password locked. Otherwise a plain sudo on the daily account would disable all filtering.'
+              )}
+            </p>
+            <div className="mt-3 rounded-md bg-slate-50 p-3 font-mono text-xs text-slate-800">
+              sudo /usr/sbin/blocker-lockdown-user &lt;admin&gt; &lt;daily&gt;
+            </div>
+            <p className="mt-2 text-xs leading-relaxed text-slate-500">
+              {m(
+                lang,
+                'L’installateur propose cette séparation en mode interactif et blocker-audit contrôle l’état (groupes, règles sudoers explicites, verrouillage de root). L’état réel vit sur la machine (/var/lib/blocker-adulte/lockdown-state) : cette console ne peut pas le lire.',
+                'The installer offers this split in interactive mode and blocker-audit checks the resulting state (groups, explicit sudoers rules, root lock). The actual state lives on the machine (/var/lib/blocker-adulte/lockdown-state): this console cannot read it.'
+              )}
+            </p>
           </section>
 
           {/* OS Adaptation Layer */}

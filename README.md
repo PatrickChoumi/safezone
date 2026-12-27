@@ -16,7 +16,9 @@ Silverblue/Atomic (`rpm-ostree`), Arch/Manjaro, openSUSE/SLES et Alpine.
 > autres familles sont couvertes par les tests sandbox et les contrôles de
 > syntaxe/CI (ShellCheck, `nft -c -f`, `dnsmasq --test`). Un harnais QEMU/KVM
 > (`tests/vm/`) et le workflow `.github/workflows/vm-tests.yml` sont fournis
-> pour rejouer les scénarios réels sur les images cloud officielles. Voir
+> pour rejouer les scénarios réels sur les images cloud officielles ; les
+> familles `alpine` et `atomic` y restent **expérimentales** (limitations connues
+> du harnais, jobs non bloquants, aucun résultat présenté comme validé). Voir
 > [Tests et CI](#tests-et-ci).
 
 ---
@@ -27,6 +29,7 @@ Silverblue/Atomic (`rpm-ostree`), Arch/Manjaro, openSUSE/SLES et Alpine.
 - [Langue](#langue)
 - [Distributions supportées](#distributions-supportées)
 - [Les neuf composants](#les-neuf-composants)
+- [Séparation des comptes (recommandée)](#séparation-des-comptes-recommandée)
 - [Listes de blocage et SafeSearch](#listes-de-blocage-et-safesearch)
 - [Installation et rollback transactionnel](#installation-et-rollback-transactionnel)
 - [Emplacements installés](#emplacements-installés)
@@ -87,8 +90,8 @@ anglais** (bouton FR/EN en haut à droite).
 
 Les scripts Bash générés (`install-safezone-hardened.sh`, `blocker-audit`,
 `blocker-uninstall`, journaux `logger`) émettent leurs messages en anglais.
-`blocker.conf` ne contient pas de réglage `BLOCKER_LANG` : la langue des scripts
-n’est pas configurable à l’exécution.
+`blocker.conf` ne contient pas de réglage `BLOCKER_LANG` : la langue choisie
+dans la console ne pilote que l’interface et n’est pas propagée aux scripts.
 
 ---
 
@@ -98,10 +101,10 @@ n’est pas configurable à l’exécution.
 |---|---|---|---|
 | Debian / Ubuntu / Mint | `apt` | initramfs-tools | **Vérifié sur matériel réel (Ubuntu 26.04)** + harnais VM QEMU/KVM |
 | Fedora / RHEL / Rocky / Alma | `dnf` / `yum` | dracut | Tests sandbox (`verify_all.mjs`) + harnais VM QEMU/KVM |
-| Silverblue 45 / Atomic | `rpm-ostree` | dracut (drop-in seul) | Tests sandbox (dont layering `rpm-ostree`) + harnais VM (expérimental) |
+| Silverblue 45 / Atomic | `rpm-ostree` | dracut (drop-in seul) | Tests sandbox (dont layering `rpm-ostree`) + harnais VM **expérimental** (échec GRUB/démarrage connu du harnais, non bloquant) |
 | Arch / Manjaro | `pacman` | mkinitcpio | Tests sandbox (`verify_all.mjs`) + harnais VM QEMU/KVM |
 | openSUSE / SLES | `zypper` | dracut | Tests sandbox (`verify_all.mjs`) + harnais VM QEMU/KVM |
-| Alpine | `apk` | aucun | Tests sandbox + harnais VM (abandon propre OpenRC vérifié) |
+| Alpine | `apk` | aucun | Tests sandbox + harnais VM **expérimental** (échec de démarrage/SSH de l’image cloud connu du harnais ; abandon propre OpenRC couvert par les tests sandbox, non bloquant) |
 
 Deux prérequis sont obligatoires :
 
@@ -155,9 +158,10 @@ Points importants :
   contrôles rendent une altération visible et réparable, ils ne constituent pas
   une garantie cryptographique contre root.
 - **Self-heal.** Il réapplique `chattr +i` sur les fichiers protégés et la
-  baseline, restaure les policies si besoin, recharge nftables et redémarre les
-  unités inactives (sauf celles volontairement `disabled`/`masked`). Il respecte
-  le drapeau de retrait `/run/blocker-adulte/uninstall-in-progress` et le drapeau
+  baseline, restaure les policies si besoin, met en quarantaine tout `*.conf`
+  non géré dans `blocklists/`, recharge nftables et redémarre les unités
+  inactives (sauf celles volontairement `disabled`/`masked`). Il respecte le
+  drapeau de retrait `/run/blocker-adulte/uninstall-in-progress` et le drapeau
   de mise à jour Atomic (`/run/blocker-adulte/os-upgrade-in-progress`).
 - **`/etc/hosts`.** Son contenu n’est jamais modifié ; seul `chattr +i` est posé
   si `BLOCKER_LOCK_HOSTS` l’autorise (`auto` par défaut : ignoré sur Atomic en
@@ -166,6 +170,44 @@ Points importants :
   Si le sous-système d’audit du noyau démarre désactivé, `auditctl -l` liste les
   règles sans collecter d’événements : ajouter `audit=1` à la ligne de commande
   du noyau (hors périmètre de l’outil) et vérifier avec `auditctl -s`.
+- **Résolveurs amont par défaut (AdGuard DNS Family).** La configuration par
+  défaut envoie les requêtes non bloquées localement vers `94.140.14.15` et
+  `94.140.15.16` (AdGuard DNS Family). C’est un **second filet** côté
+  fournisseur (filtre famille, SafeSearch serveur), mais **toutes les requêtes
+  DNS non bloquées localement transitent par ces serveurs** : ils voient les
+  domaines visités et l’adresse IP de la machine, et peuvent bloquer des sites
+  légitimes de façon inattendue. Pour la vie privée, choisissez un autre
+  résolveur amont dans l’onglet de configuration (ou réinstallez après
+  modification, ou passez par `blocker-edit commit-config`).
+
+---
+
+## Séparation des comptes (recommandée)
+
+SafeZone ne supprime pas le compte root : c’est la soupape de récupération
+(console, Live USB, dépannage), et un filtre local ne peut de toute façon pas
+résister à un accès root. Le compte root **reste donc actif**, mais la posture
+recommandée consiste à ne jamais l’utiliser au quotidien :
+
+- **compte administrateur** (`<admin>`) : membre de `sudo`/`wheel`, réservé à
+  l’installation, aux mises à jour et aux modifications légitimes ;
+- **compte quotidien** (`<daily>`) : sans `sudo`, `wheel`, `docker` ni `lxd`,
+  verrouillé contre toute escalade (règle sudoers de refus + règle polkit) ;
+- **mot de passe root verrouillé** (`passwd -l root`) : root reste accessible
+  par les procédures de récupération en cas de besoin, mais plus par un simple
+  `sudo` depuis le compte quotidien.
+
+`blocker-lockdown-user <admin> <daily>` applique cette séparation : retrait du
+compte quotidien des groupes privilégiés, refus des règles sudoers explicites,
+verrouillage du mot de passe root, drop-in sudoers
+`zz-blocker-deny-<daily>` validé par `visudo`, règle polkit de refus, et état
+enregistré dans `/var/lib/blocker-adulte/lockdown-state`. L’installateur la
+propose en mode interactif et `blocker-audit` contrôle l’état obtenu (groupes,
+règles sudoers explicites, verrouillage de root).
+
+Sans cette séparation, un simple `sudo` sur le compte quotidien suffit à
+désactiver SafeZone : les verrous anti-impulsion et les listes de blocage
+perdent l’essentiel de leur effet.
 
 ---
 
@@ -223,6 +265,15 @@ La liste personnelle vit dans
 `/var/lib/blocker-adulte/blocklists/50-perso.conf` et n’est jamais écrasée par
 les mises à jour ni par le self-heal.
 
+Seuls les cinq fichiers gérés `{00-base,01-upstream,05-safesearch,20-combined,50-perso}.conf`
+sont acceptés dans `/var/lib/blocker-adulte/blocklists/` (registre central
+`managedFiles.ts`). dnsmasq charge tous les `*.conf` de ce répertoire : tout
+autre fichier (par exemple un `99-exceptions.conf` écrit à la main) serait une
+porte dérobée non gérée. `blocker-selfheal` le déplace automatiquement en
+`.quarantine`, journalise `blocklist-quarantine` dans `events.log`, alerte le
+webhook si configuré et redémarre le résolveur ; `blocker-audit` le signale en
+échec tant qu’il est présent.
+
 ### Options réseau, navigateurs et verrous
 
 L’onglet de configuration rend explicites les choix qui ont des effets de bord,
@@ -254,6 +305,12 @@ refuse les règles sudoers explicites qui lui donnent des droits, verrouille le
 mot de passe root, ajoute un drop-in sudoers `zz-blocker-deny-<daily>` validé
 par `visudo` et une règle polkit de refus ; l’installateur propose cette
 séparation des comptes en mode interactif et `blocker-audit` la contrôle.
+
+Après un redémarrage pendant un délai de réflexion, l’horloge doit être
+recoupée avec une référence externe (NTP synchronisé ou en-tête `Date` HTTPS) :
+si aucune référence n’est disponible, la demande est réinitialisée et l’action
+refusée (fail-closed). La même règle s’applique à la pause entre Phase 1 et
+Phase 3 de la désinstallation.
 
 ---
 
@@ -394,9 +451,10 @@ sudo /usr/sbin/blocker-uninstall <1|2|3|4> [TOKEN]
   DNAT `@8.8.8.8`), les tables nftables, les ports DoT/DoH/Tor, les policies et
   overrides Flatpak, les navigateurs non gérés, le dispatcher NetworkManager,
   la séparation des privilèges, auditd, la fraîcheur de `20-combined.conf`, la
-  date de dernière réussite des listes (`last success`) et les pertes de
-  source ou échecs de mise à jour. Code de sortie `0` seulement si aucun échec
-  (`FAIL`) n’est relevé.
+  date de dernière réussite des listes (`last success`), les pertes de source
+  ou échecs de mise à jour et la présence de fichiers `*.conf` non gérés dans
+  `blocklists/`. Code de sortie `0` seulement si aucun échec (`FAIL`) n’est
+  relevé.
 - **`blocker-edit`** : l’ajout d’un domaine est instantané et met à jour la
   baseline de `50-perso.conf` de façon atomique. Le retrait et
   `commit-config` exigent la phrase tierce (si configurée) et le délai de
@@ -424,8 +482,10 @@ Les phases sont strictement ordonnées (`1 → 2 → 3 → 4`) et le jeton est t
 au hasard à chaque demande puis invalidé après usage. Si un délai de réflexion
 est configuré, la première commande écrit
 `/var/lib/blocker-adulte/unlock-request` et bloque toute phase jusqu’à
-l’expiration. Si un verrou de phrase tierce PBKDF2-SHA256 est configuré, la
-phrase est demandée avant chaque phase.
+l’expiration : après un redémarrage, si l’horloge ne peut pas être recoupée
+avec une référence externe (NTP ou HTTPS), la demande est réinitialisée et la
+phase refusée (fail-closed). Si un verrou de phrase tierce PBKDF2-SHA256 est
+configuré, la phrase est demandée avant chaque phase.
 
 | Phase | Effet |
 |---|---|
@@ -516,10 +576,13 @@ SHA-512, crée un overlay `qcow2` et une clé SSH éphémère, expose SSH par
 redirection de port et collecte les journaux série/QEMU/invité en artefacts.
 `tests/vm/guest-test.sh` exécute, pour chaque profil :
 
-- `alpine` : vérifie que l’installateur s’arrête proprement sans systemd
-  (`Alpine/OpenRC without systemd detected`) et sans aucune mutation ;
-- `atomic` : premier passage `rpm-ostree install` sans faux rollback, redémarrage
-  de la VM, seconde passe après redémarrage ;
+- `alpine` (scénario prévu, **non validé en VM** : l’image cloud échoue au
+  démarrage/SSH dans le harnais) : vérifie que l’installateur s’arrête proprement
+  sans systemd (`Alpine/OpenRC without systemd detected`) et sans aucune
+  mutation ;
+- `atomic` (scénario prévu, **non validé en VM** : le harnais échoue au
+  démarrage GRUB) : premier passage `rpm-ostree install` sans faux rollback,
+  redémarrage de la VM, seconde passe après redémarrage ;
 - familles systemd : rollback injecté (wrapper `nft` qui échoue une fois sur
   `nft -f`), vérification de la restauration octet par octet du fichier de
   persistance et de l’absence de résidus, installation réelle,
@@ -527,15 +590,19 @@ redirection de port et collecte les journaux série/QEMU/invité en artefacts.
   avec `kill -STOP` sur `dnsmasq` (verrou `list-update-in-progress` frais
   ignoré, verrou de plus de 15 min réparé), contrôle du statut de liste injecté
   via `blocker-audit` (date `last success`, perte de source et échec signalés
-  sans faire échouer l’audit), réinstallation idempotente, second audit, puis
+  sans faire échouer l’audit), quarantaine d’un `99-exceptions.conf` non géré
+  par `blocker-selfheal`, réinstallation idempotente, second audit, puis
   désinstallation en 4 phases avec jetons et `BLOCKER_COOLING_OFF_HOURS=0`,
   enfin contrôle de l’absence de résidus.
 
 Ces tests VM sont marqués expérimentaux pour `alpine` et `atomic`
 (`continue-on-error`) ; les familles essentielles (`ubuntu`, `debian`, `rhel`,
-`arch`, `suse`) sont bloquantes. Ils nécessitent un runner avec QEMU/KVM et un
-accès réseau ; en cas d’absence de `/dev/kvm`, le repli TCG est beaucoup plus
-lent.
+`arch`, `suse`) sont bloquantes. Un échec des jobs `alpine`/`atomic` ne signale
+pas une régression SafeZone : ce sont des limitations connues du harnais
+(démarrage/SSH de l’image cloud Alpine, GRUB sur Silverblue) et ces familles ne
+sont **pas** présentées comme validées en VM. Ces tests nécessitent un runner
+avec QEMU/KVM et un accès réseau ; en cas d’absence de `/dev/kvm`, le repli TCG
+est beaucoup plus lent.
 
 ---
 
@@ -573,7 +640,8 @@ Limites techniques :
 - les tests VM s’appuient sur des images cloud officielles ; ils ne couvrent
   pas toutes les variantes matérielles ni les pare-feu d’entreprise, et les
   familles `alpine` et `atomic` sont marquées expérimentales (repli TCG possible
-  si KVM manque).
+  si KVM manque) avec des échecs connus du harnais : démarrage/SSH de l’image
+  cloud Alpine et GRUB sur Silverblue.
 
 ---
 
@@ -583,7 +651,7 @@ Limites techniques :
 |---|---|
 | Plus aucune résolution DNS | `systemctl status blocker-resolver`, `journalctl -u blocker-resolver -n 50`, `dnsmasq --test --conf-file=/etc/dnsmasq.d/blocker-adulte.conf`, `nft list table ip blocker_adulte_nat` |
 | Un fichier protégé résiste à la suppression | `sudo chattr -i <fichier>` ou passer par `blocker-uninstall` (phase 2) |
-| Un site légitime est bloqué | Retirer de la liste personnelle avec `sudo /usr/sbin/blocker-edit remove-domain <domaine>` (soumis au délai/verrou) ou ajouter une exception dans `/var/lib/blocker-adulte/blocklists/99-exceptions.conf` puis redémarrer `blocker-resolver.service` |
+| Un site légitime est bloqué | S’il vient de la liste personnelle : `sudo /usr/sbin/blocker-edit remove-domain <domaine>` (soumis à la phrase tierce et au délai). Aucun fichier d’exception n’est accepté dans `blocklists/` : un `*.conf` inconnu y est mis en quarantaine par le self-heal et signalé en échec par `blocker-audit`. Un domaine d’une liste agrégée ne se retire pas à l’unité (choix de conception) : ajustez les sources via `blocker-edit commit-config` |
 | Un navigateur ignore sa policy | `about:policies` (Firefox) ou `chrome://policy` (Chromium) ; relancer `blocker-apply-policies` |
 | Composant 4 dégradé sur Arch | Activer `BLOCKER_MKINITCPIO_HOOK` dans la console, réexporter et réinstaller, ou ajouter `blocker-adulte` à `HOOKS` puis `mkinitcpio -P` |
 | auditd installé mais aucun événement | Vérifier `auditctl -s` ; ajouter `audit=1` à la ligne de commande du noyau |
